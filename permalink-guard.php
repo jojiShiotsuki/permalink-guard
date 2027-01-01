@@ -23,6 +23,7 @@ const OPTION = 'permalink_guard';
 const PAUSE  = 10 * MINUTE_IN_SECONDS; // Between two rebuilds.
 
 add_filter( 'do_parse_request', __NAMESPACE__ . '\guard' );
+add_filter( 'site_status_tests', __NAMESPACE__ . '\add_health_test' );
 
 /**
  * Checks the stored list right before WordPress looks the requested address up in it.
@@ -226,4 +227,79 @@ function read_log() {
 			'fingerprint' => '',      // Fingerprint of the list after the last rebuild.
 		)
 	);
+}
+
+/**
+ * Adds the test to Tools > Site Health.
+ *
+ * @param array $tests The tests of Site Health.
+ * @return array
+ */
+function add_health_test( $tests ) {
+	if ( $GLOBALS['wp_rewrite']->using_permalinks() ) {
+		$tests['direct']['permalink_guard'] = array(
+			'label' => __( 'Permalink rules', 'permalink-guard' ),
+			'test'  => __NAMESPACE__ . '\health_test',
+		);
+	}
+
+	return $tests;
+}
+
+/**
+ * Tells Site Health which rules are missing, and when the list was last repaired.
+ *
+ * @return array
+ */
+function health_test() {
+	$stored  = list_to_check();
+	$log     = read_log();
+	$missing = $stored ? missing_rules( registered_rules(), $stored ) : array();
+	$loss    = is_loss( $missing, $stored, $log );
+	$text    = '<p>' . esc_html__( 'WordPress finds a page by looking its address up in a stored list of rules. When a rule is missing, every page behind it answers "not found".', 'permalink-guard' ) . '</p>';
+
+	if ( $loss ) {
+		$text .= rule_list( __( 'These rules are registered but not in the list. The next page view puts them back, at the earliest ten minutes after the last rebuild:', 'permalink-guard' ), $missing );
+	} elseif ( $missing ) {
+		$text .= rule_list( __( 'These rules are registered, but a rebuild did not bring them back. A plugin or the theme leaves them out or changes them, so they are left alone:', 'permalink-guard' ), $missing );
+	}
+
+	if ( $log['repaired'] ) {
+		$text .= rule_list(
+			sprintf(
+				/* translators: %s: Date and time. */
+				__( 'The list was last repaired on %s. These rules had been missing:', 'permalink-guard' ),
+				wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $log['repaired'] )
+			),
+			$log['restored']
+		);
+	}
+
+	return array(
+		'label'       => $loss ? __( 'Permalink rules are missing', 'permalink-guard' ) : __( 'The permalink rules are in order', 'permalink-guard' ),
+		'status'      => $loss ? 'recommended' : 'good',
+		'badge'       => array(
+			'label' => __( 'Permalinks', 'permalink-guard' ),
+			'color' => 'blue',
+		),
+		'description' => $text,
+		'actions'     => '',
+		'test'        => 'permalink_guard',
+	);
+}
+
+/**
+ * Formats a sentence with a list of rules below it.
+ *
+ * @param string   $sentence Plain text.
+ * @param string[] $rules    Rules in the form of registered_rules().
+ * @return string HTML.
+ */
+function rule_list( $sentence, $rules ) {
+	$items = '';
+	foreach ( $rules as $rule ) {
+		$items .= '<li><code>' . esc_html( trim( $rule ) ) . '</code></li>';
+	}
+
+	return '<p>' . esc_html( $sentence ) . '</p><ul>' . $items . '</ul>';
 }

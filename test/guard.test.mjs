@@ -28,6 +28,8 @@ const letPass = ( minutes ) => // Moves the last rebuild into the past.
 const status = async ( url, cookie ) => ( await site.view( url, cookie ) ).status;
 const text = async ( url ) => ( await site.view( url ) ).text;
 const rebuilds = () => site.events().filter( ( event ) => event === 'rebuild' ).length;
+const health = () =>
+	site.run( `$tests = apply_filters( 'site_status_tests', array() ); return $tests['direct']['permalink_guard']['test']();` );
 
 before( async () => {
 	site = await startSite();
@@ -212,6 +214,7 @@ test( 'With the plugin', async ( t ) => {
 		site.events();
 		await site.view( '/' );
 		assert.deepEqual( site.events(), [ 'rebuild', 'write' ] );
+		assert.equal( ( await health() ).status, 'good' );
 		site.remove( 'mu-plugins/rebuild.php' );
 	} );
 
@@ -229,6 +232,28 @@ test( 'With the plugin', async ( t ) => {
 		await site.view( '/?resource=example' );
 		assert.deepEqual( site.events(), [] );
 		await site.run( `update_option( 'permalink_structure', '/%postname%/' );` );
+	} );
+
+	await t.test( 'Site Health tells what is missing and what was repaired', async () => {
+		const rules = [
+			'/^library/(?&lt;shelf&gt;[a-z]+)\\.xml$',
+			'/topic/([^/]+)',
+			'/resource/([^/]+)',
+			'/print(/(.*))?/?$',
+			'(feed|rdf|rss|rss2|atom|podcast)/?$',
+		].map( ( rule ) => `<li><code>${ rule }</code></li>` ).join( '' );
+		await store( damaged );
+		await site.run( `delete_option( 'permalink_guard' );` );
+
+		const ill = await health();
+		assert.equal( ill.label, 'Permalink rules are missing' );
+		assert.ok( ill.description.includes( rules ) );
+
+		await site.view( '/' );
+		const well = await health();
+		assert.equal( well.label, 'The permalink rules are in order' );
+		assert.match( well.description, /The list was last repaired on .* These rules had been missing:/ );
+		assert.ok( well.description.includes( rules ) );
 	} );
 
 	await t.test( 'the check is cheap', async () => {
