@@ -1,0 +1,9 @@
+* text=auto eol=lf
+
+# Left out of the ZIP that GitHub offers, so that it holds only the plugin.
+/.gitattributes     export-ignore
+/.github            export-ignore
+/.gitignore         export-ignore
+/package.json       export-ignore
+/package-lock.json  export-ignore
+/test               export-ignore
