@@ -152,12 +152,14 @@ function stored_list() {
  *
  * The rebuilt list holds only what this page view has registered. Others can register something
  * else, because a plugin uses slugs in the visitor's language, or is loaded only for some
- * addresses or in the admin area. If the stored list has such rules, it stays as it is, and the
- * new rules go in front of it, as the last ones in a list match almost every address.
+ * addresses or in the admin area. If the stored list has such rules, all of its rules stay, and
+ * the new ones are added where the rebuilt list has them. The order matters, as WordPress takes
+ * the first rule that matches.
  *
- * Two kinds of rules are no reason for that. WordPress's own, because a filter can leave them out
- * on purpose. They ask only for the query variables below. And rules for feeds, because their
- * patterns change with every feed that comes back.
+ * Three kinds of rules are no reason to keep the stored list. WordPress's own, because a filter can
+ * leave them out on purpose. They ask only for the query variables below. Rules for feeds, because
+ * their patterns change with every feed that comes back. And broken ones, which have a tag like
+ * %topic% in the query because the plugin that registers it was not loaded.
  *
  * @param string[] $rebuilt The rebuilt list.
  * @param string[] $stored  The stored list.
@@ -168,10 +170,30 @@ function list_to_store( $rebuilt, $stored ) {
 		. '|paged|pagename|post_format|random|register|rest_route|robots|s|second|signup|sitemap[a-z-]*|tag|tb|year';
 
 	$others = array_diff_key( $stored, $rebuilt );
-	$others = preg_grep( '/[?&]feed=/', $others, PREG_GREP_INVERT );
+	$others = preg_grep( '/[?&]feed=|%\$matches/', $others, PREG_GREP_INVERT );
 	$others = preg_grep( "/[?&](?!&|(?:$own)=)/", $others ); // Some queries of WordPress begin with "?&".
 
-	return $others ? array_diff_key( $rebuilt, $stored ) + $stored : $rebuilt;
+	if ( ! $others ) {
+		return $rebuilt;
+	}
+
+	// Cuts the stored list into blocks that end with a rule which the rebuilt list has as well.
+	$blocks = array();
+	$block  = array();
+	foreach ( $stored as $pattern => $query ) {
+		$block[ $pattern ] = $query;
+		if ( isset( $rebuilt[ $pattern ] ) ) {
+			$blocks[ $pattern ] = $block;
+			$block              = array();
+		}
+	}
+
+	$list = array();
+	foreach ( $rebuilt as $pattern => $query ) {
+		$list += $blocks[ $pattern ] ?? array( $pattern => $query );
+	}
+
+	return $list + $block;
 }
 
 /**

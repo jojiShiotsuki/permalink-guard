@@ -22,6 +22,11 @@ const store = ( list ) => {
 const without = ( text ) => complete.filter( ( [ pattern ] ) => ! pattern.includes( text ) );
 const withoutFeed = ( list ) => list.map( ( [ pattern, query ] ) => [ pattern.replace( '|podcast)', ')' ), query ] );
 
+const accident = async () => {
+	await site.run( `update_option( 'db_upgraded', true );` );
+	await site.wp( 'plugin', 'list', '--skip-plugins', '--skip-themes' );
+};
+
 const log = () => site.run( `return get_option( 'permalink_guard' );` );
 const letPass = ( minutes ) => // Moves the last rebuild into the past.
 	site.run( `$log = get_option( 'permalink_guard' ); $log['tried'] -= ${ minutes * 60 }; update_option( 'permalink_guard', $log, false );` );
@@ -41,6 +46,7 @@ before( async () => {
 	` );
 	await site.run( `
 		wp_insert_post( array( 'post_type' => 'resource', 'post_title' => 'Example', 'post_status' => 'publish' ) );
+		wp_set_object_terms( 1, 'garden', 'topic' );
 		flush_rewrite_rules( false );
 	` );
 	admin = await site.run( `
@@ -172,14 +178,24 @@ test( 'With the plugin', async ( t ) => {
 		await site.run( `flush_rewrite_rules( false );` );
 		const healthy = await storedList();
 
-		for ( const accident of [ 'first', 'second' ] ) {
-			await site.run( `update_option( 'db_upgraded', true );` );
-			await site.wp( 'plugin', 'list', '--skip-plugins', '--skip-themes' );
+		for ( const time of [ 'first', 'second' ] ) {
+			await accident();
 			assert.deepEqual( await storedList(), withoutFeed( healthy ) );
 			await letPass( 24 * 60 );
-			assert.equal( await text( '/feed/podcast/' ), 'the podcast', `${ accident } accident` );
+			assert.equal( await text( '/feed/podcast/' ), 'the podcast', `${ time } accident` );
 			assert.deepEqual( await storedList(), healthy );
 		}
+	} );
+
+	await t.test( 'so are permalinks with a tag of a plugin, for which WordPress alone writes broken rules', async () => {
+		site.write( 'mu-plugins/permalinks.php', `<?php add_filter( 'pre_option_permalink_structure', fn() => '/%topic%/%postname%/' );` );
+		await site.run( `flush_rewrite_rules( false );` );
+		const healthy = await storedList();
+		await accident();
+		assert.ok( ( await storedList() ).some( ( [ , query ] ) => query.startsWith( 'index.php?%topic%$matches' ) ) );
+		await letPass( 11 );
+		assert.equal( await text( '/garden/hello-world/' ), 'page: Hello world!' );
+		assert.deepEqual( await storedList(), healthy );
 	} );
 
 	await t.test( 'a page view that loads fewer plugins finds nothing missing', async () => {
@@ -206,15 +222,17 @@ test( 'With the plugin', async ( t ) => {
 		await store( complete );
 		await letPass( 11 );
 		assert.equal( await text( spanish ), 'page: Example' );
-		assert.deepEqual( ( await storedList() ).slice( -complete.length ), complete ); // The new rules are in front.
+		const patterns = complete.map( ( [ pattern ] ) => pattern );
+		assert.deepEqual( ( await storedList() ).filter( ( [ pattern ] ) => patterns.includes( pattern ) ), complete );
+		assert.match( await text( '/topic/garden/feed/' ), /<title>Hello world!</ ); // No new rule stands in the way of an old one.
 
-		for ( const accident of [ 'first', 'second' ] ) {
+		for ( const time of [ 'first', 'second' ] ) {
 			await store( damaged );
 			await letPass( 11 );
-			assert.equal( await text( spanish ), 'page: Example', `${ accident } accident` );
+			assert.equal( await text( spanish ), 'page: Example', `${ time } accident` );
 			await letPass( 11 );
 			for ( const [ url, answer ] of [ [ resource, 'page: Example' ], [ library, 'the library' ], [ spanish, 'page: Example' ] ] ) {
-				assert.equal( await text( url ), answer, `${ accident } accident` );
+				assert.equal( await text( url ), answer, `${ time } accident` );
 			}
 		}
 	} );
