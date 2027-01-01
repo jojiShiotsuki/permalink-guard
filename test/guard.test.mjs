@@ -295,6 +295,18 @@ test( 'With the plugin', async ( t ) => {
 		assert.equal( await status( library ), 404 );
 	} );
 
+	await t.test( 'feeds and endpoints that are not arrays do no harm, as in WordPress itself', async () => {
+		await store( complete );
+		for ( const value of [ 'false', 'null', `''`, `'rss2'` ] ) {
+			site.write(
+				'mu-plugins/not-arrays.php',
+				`<?php add_action( 'init', function () { $GLOBALS['wp_rewrite']->feeds = ${ value }; $GLOBALS['wp_rewrite']->endpoints = null; }, 99 );`
+			);
+			assert.equal( await text( page ), 'page: Sample Page', value );
+			site.remove();
+		}
+	} );
+
 	await t.test( 'a rebuild that crashes is not repeated on every page view', async () => {
 		site.write( 'mu-plugins/crash.php', `<?php add_action( 'generate_rewrite_rules', function () { throw new Exception( 'crash' ); } );` );
 		await store( damaged );

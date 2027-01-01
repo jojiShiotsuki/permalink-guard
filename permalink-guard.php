@@ -202,13 +202,13 @@ function missing_rules( $rules ) {
 	}
 
 	// From add_rewrite_endpoint(): the end of a pattern.
-	foreach ( $wp_rewrite->endpoints as $endpoint ) {
+	foreach ( (array) $wp_rewrite->endpoints as $endpoint ) {
 		$parts[] = "/{$endpoint[1]}(/(.*))?/?$\n";
 	}
 
 	// From add_feed(): the names in the group of feeds. More may follow there, from other page views.
 	if ( $wp_rewrite->feeds ) {
-		$parts[] = implode( '|', $wp_rewrite->feeds );
+		$parts[] = implode( '|', (array) $wp_rewrite->feeds );
 	}
 
 	$patterns = "\n/" . implode( "\n/", array_keys( $rules ) ) . "\n";
