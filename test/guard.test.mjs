@@ -2,7 +2,7 @@
 // The tests build on each other and run in this order.
 
 import assert from 'node:assert/strict';
-import { after, before, test } from 'node:test';
+import { after, afterEach, before, test } from 'node:test';
 import { startSite, versions } from './site.mjs';
 
 const resource = '/resource/example/'; // A page of a post type that the theme registers.
@@ -14,25 +14,29 @@ let admin; // The login cookies of the administrator.
 let complete; // The stored list of the healthy site.
 let damaged; // The same list after WP-CLI was there.
 
-const storedList = async () => Object.entries( await site.run( `return get_option( 'rewrite_rules' );` ) );
-const store = ( list ) => {
-	const data = Buffer.from( JSON.stringify( Object.fromEntries( list ) ) ).toString( 'base64' );
-	return site.run( `update_option( 'rewrite_rules', json_decode( base64_decode( '${ data }' ), true ) );` );
-};
-const without = ( text ) => complete.filter( ( [ pattern ] ) => ! pattern.includes( text ) );
-const withoutFeed = ( list ) => list.map( ( [ pattern, query ] ) => [ pattern.replace( '|podcast)', ')' ), query ] );
-
 const accident = async () => {
 	await site.run( `update_option( 'db_upgraded', true );` );
 	await site.wp( 'plugin', 'list', '--skip-plugins', '--skip-themes' );
 };
 
-const log = () => site.run( `return get_option( 'permalink_guard' );` );
-const letPass = ( minutes ) => // Moves the last rebuild into the past.
-	site.run( `$log = get_option( 'permalink_guard' ); $log['tried'] -= ${ minutes * 60 }; update_option( 'permalink_guard', $log, false );` );
+const storedList = async () => Object.entries( await site.run( `return get_option( 'rewrite_rules' );` ) );
+const without = ( text ) => complete.filter( ( [ pattern ] ) => ! pattern.includes( text ) );
+const withoutFeed = ( list ) => list.map( ( [ pattern, query ] ) => [ pattern.replace( '|podcast)', ')' ), query ] );
+
+// Moves the last rebuild into the past.
+const later = ( minutes ) =>
+	`$log = get_option( 'permalink_guard' ); $log['tried'] -= ${ minutes * 60 }; update_option( 'permalink_guard', $log, false );`;
+const letPass = ( minutes ) => site.run( later( minutes ) );
+
+// Stores a list, by default so late that the next page view may rebuild it.
+const store = ( list, minutes = 11 ) => {
+	const data = Buffer.from( JSON.stringify( Object.fromEntries( list ) ) ).toString( 'base64' );
+	return site.run( `update_option( 'rewrite_rules', json_decode( base64_decode( '${ data }' ), true ) ); ${ later( minutes ) }` );
+};
 
 const status = async ( url, cookie ) => ( await site.view( url, cookie ) ).status;
-const text = async ( url ) => ( await site.view( url ) ).text;
+const text = async ( url, cookie ) => ( await site.view( url, cookie ) ).text;
+const log = () => site.run( `return get_option( 'permalink_guard' );` );
 const rebuilds = () => site.events().filter( ( event ) => event === 'rebuild' ).length;
 const health = () =>
 	site.run( `$tests = apply_filters( 'site_status_tests', array() ); return $tests['direct']['permalink_guard']['test']();` );
@@ -57,6 +61,7 @@ before( async () => {
 	complete = await storedList();
 } );
 
+afterEach( () => site?.remove() ); // The files that the test has added.
 after( () => site?.stop() );
 
 test( `Without the plugin (WordPress ${ versions.wordpress }, WP-CLI ${ versions.wpCli }, PHP ${ versions.php })`, async ( t ) => {
@@ -96,7 +101,6 @@ test( `Without the plugin (WordPress ${ versions.wordpress }, WP-CLI ${ versions
 } );
 
 test( 'With the plugin', async ( t ) => {
-	t.afterEach( () => site.remove() );
 	await site.run( `update_option( 'active_plugins', array( 'library.php', 'permalink-guard/permalink-guard.php' ) );` );
 	await site.run( `return true;` ); // Fails here if the plugin does not load.
 
@@ -107,7 +111,6 @@ test( 'With the plugin', async ( t ) => {
 
 	await t.test( 'so does the first view of a dead plugin address', async () => {
 		await store( damaged );
-		await letPass( 11 );
 		assert.equal( await text( library ), 'the library' );
 		assert.deepEqual( await storedList(), complete );
 	} );
@@ -121,8 +124,7 @@ test( 'With the plugin', async ( t ) => {
 	} );
 
 	await t.test( 'there is at most one rebuild in ten minutes', async () => {
-		await store( damaged );
-		await letPass( 9 );
+		await store( damaged, 9 );
 		site.events();
 		assert.equal( await status( resource ), 404 );
 		assert.equal( rebuilds(), 0 );
@@ -134,7 +136,6 @@ test( 'With the plugin', async ( t ) => {
 
 	await t.test( 'WP-CLI, AJAX, the admin area, recovery mode and theme previews leave the list alone', async () => {
 		await store( damaged );
-		await letPass( 11 );
 		site.events();
 
 		await site.wp( 'eval', 'wp();' ); // Looks an address up, like a page view.
@@ -160,15 +161,17 @@ test( 'With the plugin', async ( t ) => {
 		for ( const list of [ ...[ 'library/', 'resource/', 'topic/', 'print(' ].map( without ), withoutFeed( complete ) ] ) {
 			assert.notDeepEqual( list, complete );
 			await store( list );
-			await letPass( 11 );
 			await site.view( '/' );
 			assert.deepEqual( await storedList(), complete );
 		}
 	} );
 
 	await t.test( 'the same loss is repaired every time', async () => {
-		// The smallest loss. One plugin adds a feed and nothing else, so WP-CLI takes out no rule, only this name in some patterns.
-		site.write( 'plugins/podcast.php', `<?php add_action( 'init', function () { add_feed( 'podcast', function () { exit( 'the podcast' ); } ); } );` );
+		// The smallest loss: one plugin adds a feed and nothing else. WP-CLI takes out no rule, only this name in some patterns.
+		site.write(
+			'plugins/podcast.php',
+			`<?php add_action( 'init', function () { add_feed( 'podcast', function () { exit( 'the podcast' ); } ); } );`
+		);
 		site.write(
 			'mu-plugins/only-podcast.php',
 			`<?php
@@ -187,7 +190,8 @@ test( 'With the plugin', async ( t ) => {
 		}
 	} );
 
-	await t.test( 'so are permalinks with a tag of a plugin, for which WordPress alone writes broken rules', async () => {
+	await t.test( 'permalinks with a tag of a plugin come back as well', async () => {
+		// Without the plugin WordPress does not know the tag and writes broken rules.
 		site.write( 'mu-plugins/permalinks.php', `<?php add_filter( 'pre_option_permalink_structure', fn() => '/%topic%/%postname%/' );` );
 		await site.run( `flush_rewrite_rules( false );` );
 		const healthy = await storedList();
@@ -198,165 +202,9 @@ test( 'With the plugin', async ( t ) => {
 		assert.deepEqual( await storedList(), healthy );
 	} );
 
-	await t.test( 'a page view that loads fewer plugins finds nothing missing', async () => {
-		site.write( 'mu-plugins/fewer.php', `<?php add_filter( 'option_active_plugins', fn( $plugins ) => array_diff( $plugins, array( 'library.php' ) ) );` );
-		await store( complete );
-		await letPass( 11 );
-		site.events();
-		assert.equal( await text( page ), 'page: Sample Page' );
-		assert.deepEqual( site.events(), [] );
-	} );
-
-	await t.test( 'rules that only other page views register stay in the list', async () => {
-		// Under /es/ the post type has a Spanish slug, and the plugin Library is not loaded.
-		site.write(
-			'mu-plugins/spanish.php',
-			`<?php
-			if ( 0 === strpos( $_SERVER['REQUEST_URI'] ?? '', '/es/' ) ) {
-				$_SERVER['REQUEST_URI'] = substr( $_SERVER['REQUEST_URI'], 3 );
-				add_filter( 'register_resource_post_type_args', fn( $args ) => array( 'rewrite' => array( 'slug' => 'recurso' ) ) + $args );
-				add_filter( 'option_active_plugins', fn( $plugins ) => array_diff( $plugins, array( 'library.php' ) ) );
-			}`
-		);
-		const spanish = '/es/recurso/example/';
-		await store( complete );
-		await letPass( 11 );
-		assert.equal( await text( spanish ), 'page: Example' );
-		const patterns = complete.map( ( [ pattern ] ) => pattern );
-		assert.deepEqual( ( await storedList() ).filter( ( [ pattern ] ) => patterns.includes( pattern ) ), complete );
-		assert.match( await text( '/topic/garden/feed/' ), /<title>Hello world!</ ); // No new rule stands in the way of an old one.
-
-		for ( const time of [ 'first', 'second' ] ) {
-			await store( damaged );
-			await letPass( 11 );
-			assert.equal( await text( spanish ), 'page: Example', `${ time } accident` );
-			await letPass( 11 );
-			for ( const [ url, answer ] of [ [ resource, 'page: Example' ], [ library, 'the library' ], [ spanish, 'page: Example' ] ] ) {
-				assert.equal( await text( url ), answer, `${ time } accident` );
-			}
-		}
-	} );
-
-	await t.test( 'so do rules of the admin area, but a repair cannot bring them back, as Site Health says', async () => {
-		site.write( 'mu-plugins/reports.php', `<?php if ( is_admin() ) { add_action( 'init', fn() => add_rewrite_rule( '^reports/(.+)/?$', 'index.php?page_id=$matches[1]', 'top' ) ); }` );
-		await site.view( '/wp-admin/options-permalink.php', admin ); // Builds the list.
-		await store( ( await storedList() ).filter( ( [ pattern ] ) => ! pattern.includes( 'library' ) ) );
-		await letPass( 11 );
-		assert.equal( await text( library ), 'the library' );
-		assert.equal( await text( '/reports/2/' ), 'page: Sample Page' );
-
-		await store( damaged );
-		await letPass( 11 );
-		assert.equal( await text( library ), 'the library' );
-		assert.equal( await status( '/reports/2/' ), 404 );
-		const data = ( await site.view( '/wp-admin/site-health.php', admin ) ).text.match( /var SiteHealth = (.+);\n/ )[ 1 ];
-		const { description } = JSON.parse( data ).site_status.direct.find( ( result ) => result.test === 'permalink_guard' );
-		assert.ok( description.includes( 'If not, only a visit to Settings &gt; Permalinks does:</p><ul><li><code>^reports/' ) );
-	} );
-
-	await t.test( 'rules that a rebuild leaves out on purpose are not kept', async () => {
-		// WP-CLI loads this folder. So after an accident the rules of this post type are left, with WordPress's own feeds.
-		// The rules for post formats are back as well, which a plugin filters out on this site.
-		site.write(
-			'mu-plugins/notice.php',
-			`<?php
-			add_action( 'init', fn() => register_post_type( 'notice', array( 'public' => true ) ) );
-			add_filter( 'post_format_rewrite_rules', '__return_empty_array' );`
-		);
-		await site.run( `flush_rewrite_rules( false );` );
-		const healthy = await storedList();
-		await store( [ ...damaged, ...withoutFeed( healthy.filter( ( [ pattern ] ) => pattern.startsWith( 'notice/' ) ) ) ] );
-		await letPass( 11 );
-		await site.view( '/' );
-		assert.deepEqual( await storedList(), healthy );
-
-		// No rule of WordPress itself may pass for one of a plugin.
-		await store( damaged );
-		assert.deepEqual( await site.run( `return Permalink_Guard\\list_to_store( array(), get_option( 'rewrite_rules' ) );` ), [] );
-	} );
-
-	await t.test( 'rules that a plugin adds on every read do not stop a repair', async () => {
-		// Yoast SEO registers the rules for its sitemaps, takes them out of the list before it is saved and adds them on every read.
-		site.write(
-			'mu-plugins/on-read.php',
-			`<?php
-			$maps = array();
-			foreach ( range( 1, 9 ) as $i ) {
-				$maps[ "^map-$i$" ] = "index.php?map=$i";
-			}
-			add_action( 'init', fn() => $GLOBALS['wp_rewrite']->extra_rules_top += $maps );
-			add_filter( 'option_rewrite_rules', fn( $list ) => $list ? $maps + $list : $list );
-			add_filter( 'sanitize_option_rewrite_rules', fn( $list ) => array_diff_key( $list, $maps ) );`
-		);
-		await store( damaged );
-		await letPass( 11 );
-		assert.equal( await text( resource ), 'page: Example' );
-		site.remove();
-		assert.deepEqual( await storedList(), complete );
-	} );
-
-	await t.test( 'a list that a plugin translates on every read costs one rebuild and stays the same', async () => {
-		site.write(
-			'mu-plugins/translate.php',
-			`<?php
-			$slugs = array( '/es/' => 'recurso/', '/fr/' => 'ressource/' );
-			$slug  = $slugs[ substr( $_SERVER['REQUEST_URI'] ?? '', 0, 4 ) ] ?? 'resource/';
-			add_filter( 'option_rewrite_rules', fn( $list ) => array_combine( str_replace( 'resource/', $slug, array_keys( $list ) ), $list ) );`
-		);
-		await store( complete );
-		await site.run( `delete_option( 'permalink_guard' );` );
-		site.events();
-		for ( const url of [ '/es/', '/fr/', '/es/', '/fr/' ] ) {
-			await site.view( url );
-			await letPass( 11 );
-		}
-		assert.equal( rebuilds(), 1 );
-		assert.deepEqual( await storedList(), complete );
-	} );
-
-	await t.test( 'a rule that a filter leaves out costs one rebuild, not one every ten minutes', async () => {
-		site.write(
-			'mu-plugins/no-library.php',
-			`<?php add_filter( 'rewrite_rules_array', function ( $rules ) { return array_diff( $rules, array( 'index.php?library=1' ) ); } );`
-		);
-		// The list as the filter wants it, with one more rule that only other page views register.
-		const wanted = [ ...without( 'library/' ), [ 'elsewhere/?$', 'index.php?elsewhere=1' ] ];
-		await store( wanted );
-		await letPass( 11 );
-		site.events();
-		await site.view( '/' );
-		assert.equal( rebuilds(), 1 );
-		assert.deepEqual( await storedList(), wanted ); // Nothing came back, so the rebuild was not saved.
-
-		for ( let i = 0; i < 3; i++ ) {
-			await letPass( 11 );
-			await site.view( '/' );
-		}
-		assert.equal( rebuilds(), 0 );
-		assert.equal( ( await health() ).status, 'good' );
-		assert.match( ( await health() ).description, /a rebuild did not bring them back/ );
-
-		await store( damaged );
-		assert.equal( await status( resource ), 200 );
-		assert.equal( await status( library ), 404 );
-	} );
-
-	await t.test( 'feeds and endpoints that are not arrays do no harm, as in WordPress itself', async () => {
-		await store( complete );
-		for ( const value of [ 'false', 'null', `''`, `'rss2'` ] ) {
-			site.write(
-				'mu-plugins/not-arrays.php',
-				`<?php add_action( 'init', function () { $GLOBALS['wp_rewrite']->feeds = ${ value }; $GLOBALS['wp_rewrite']->endpoints = null; }, 99 );`
-			);
-			assert.equal( await text( page ), 'page: Sample Page', value );
-			site.remove();
-		}
-	} );
-
 	await t.test( 'a rebuild that crashes is not repeated on every page view', async () => {
 		site.write( 'mu-plugins/crash.php', `<?php add_action( 'generate_rewrite_rules', function () { throw new Exception( 'crash' ); } );` );
 		await store( damaged );
-		await letPass( 11 );
 		assert.equal( await status( page ), 500 );
 		assert.equal( await status( page ), 200 );
 	} );
@@ -367,39 +215,23 @@ test( 'With the plugin', async ( t ) => {
 		site.events();
 		await site.view( page );
 		assert.equal( rebuilds(), 0 );
-		site.remove( 'mu-plugins/read-only.php' );
+		site.remove();
 		await site.view( page );
 		assert.deepEqual( await storedList(), complete );
 	} );
 
-	await t.test( 'a list that was built in the same request is not checked', async () => {
-		// WooCommerce, for example, rebuilds the list on a page view and takes some rules out in a filter.
-		site.write(
-			'mu-plugins/rebuild.php',
-			`<?php
-			add_action( 'init', 'flush_rewrite_rules' );
-			add_filter( 'rewrite_rules_array', fn( $rules ) => preg_grep( '/embed=/', $rules, PREG_GREP_INVERT ) );`
-		);
-		site.events();
-		await site.view( '/' );
-		assert.deepEqual( site.events(), [ 'rebuild', 'write' ] );
-		assert.equal( ( await health() ).status, 'good' );
-	} );
-
 	await t.test( 'an empty list and plain permalinks are left to WordPress', async () => {
-		const lastRebuild = await log();
 		await store( [] );
+		const lastRebuild = await log();
 		assert.equal( await status( resource ), 200 );
 		assert.deepEqual( await storedList(), complete );
 		assert.deepEqual( await log(), lastRebuild );
 
-		await site.run( `update_option( 'permalink_structure', '' );` );
+		site.write( 'mu-plugins/permalinks.php', `<?php add_filter( 'pre_option_permalink_structure', fn() => '' );` );
 		await store( damaged );
-		await letPass( 11 );
 		site.events();
-		await site.view( '/?resource=example' );
+		assert.equal( await text( '/?resource=example' ), 'page: Example' );
 		assert.deepEqual( site.events(), [] );
-		await site.run( `update_option( 'permalink_structure', '/%postname%/' );` );
 	} );
 
 	await t.test( 'Site Health tells what is missing and what was repaired', async () => {
@@ -450,9 +282,184 @@ test( 'With the plugin', async ( t ) => {
 			assert.ok( check < rebuild );
 		} );
 	}
+} );
 
-	await t.test( 'uninstalling leaves nothing behind', async () => {
-		await site.wp( 'plugin', 'uninstall', 'permalink-guard', '--deactivate', '--skip-delete' );
-		assert.equal( await log(), false );
+test( 'When page views do not register the same rules', async ( t ) => {
+	await t.test( 'a view that loads fewer plugins finds nothing missing', async () => {
+		site.write(
+			'mu-plugins/fewer.php',
+			`<?php add_filter( 'option_active_plugins', fn( $plugins ) => array_diff( $plugins, array( 'library.php' ) ) );`
+		);
+		await store( complete );
+		site.events();
+		assert.equal( await text( page ), 'page: Sample Page' );
+		assert.deepEqual( site.events(), [] );
 	} );
+
+	await t.test( 'one view does not take out the rules of the others', async () => {
+		// Under /es/ the post type has a Spanish slug, and the plugin Library is not loaded.
+		site.write(
+			'mu-plugins/spanish.php',
+			`<?php
+			if ( 0 === strpos( $_SERVER['REQUEST_URI'] ?? '', '/es/' ) ) {
+				$_SERVER['REQUEST_URI'] = substr( $_SERVER['REQUEST_URI'], 3 );
+				add_filter( 'register_resource_post_type_args', fn( $args ) => array( 'rewrite' => array( 'slug' => 'recurso' ) ) + $args );
+				add_filter( 'option_active_plugins', fn( $plugins ) => array_diff( $plugins, array( 'library.php' ) ) );
+			}`
+		);
+		const spanish = '/es/recurso/example/';
+		await store( complete );
+		assert.equal( await text( spanish ), 'page: Example' );
+		const patterns = complete.map( ( [ pattern ] ) => pattern );
+		assert.deepEqual( ( await storedList() ).filter( ( [ pattern ] ) => patterns.includes( pattern ) ), complete );
+		assert.match( await text( '/topic/garden/feed/' ), /<title>Hello world!</ ); // No new rule stands in the way of an old one.
+
+		for ( const time of [ 'first', 'second' ] ) {
+			await store( damaged );
+			assert.equal( await text( spanish ), 'page: Example', `${ time } accident` );
+			await letPass( 11 );
+			assert.equal( await text( resource ), 'page: Example', `${ time } accident` );
+			assert.equal( await text( library ), 'the library', `${ time } accident` );
+			assert.equal( await text( spanish ), 'page: Example', `${ time } accident` );
+		}
+	} );
+
+	await t.test( 'nor those of the admin area, which a repair cannot bring back, as Site Health says', async () => {
+		site.write(
+			'mu-plugins/reports.php',
+			`<?php
+			if ( is_admin() ) {
+				add_action( 'init', fn() => add_rewrite_rule( '^reports/(.+)/?$', 'index.php?page_id=$matches[1]', 'top' ) );
+			}`
+		);
+		await site.view( '/wp-admin/options-permalink.php', admin ); // Builds the list.
+		await store( ( await storedList() ).filter( ( [ pattern ] ) => ! pattern.includes( 'library' ) ) );
+		assert.equal( await text( library ), 'the library' );
+		assert.equal( await text( '/reports/2/' ), 'page: Sample Page' );
+
+		await store( damaged );
+		assert.equal( await text( library ), 'the library' );
+		assert.equal( await status( '/reports/2/' ), 404 );
+		const [ , data ] = ( await text( '/wp-admin/site-health.php', admin ) ).match( /var SiteHealth = (.+);\n/ );
+		const { description } = JSON.parse( data ).site_status.direct.find( ( result ) => result.test === 'permalink_guard' );
+		assert.ok( description.includes( 'If not, only a visit to Settings &gt; Permalinks does:</p><ul><li><code>^reports/' ) );
+	} );
+} );
+
+test( 'When a plugin changes the rules or the list', async ( t ) => {
+	await t.test( 'what it leaves out on purpose does not stay in the list', async () => {
+		// The rules for post formats are left out. An accident brings them back. It also leaves the rules of the post type
+		// here, as WP-CLI does load this folder, but with WordPress's own feeds only.
+		site.write(
+			'mu-plugins/notice.php',
+			`<?php
+			add_filter( 'post_format_rewrite_rules', '__return_empty_array' );
+			add_action( 'init', fn() => register_post_type( 'notice', array( 'public' => true ) ) );`
+		);
+		await site.run( `flush_rewrite_rules( false );` );
+		const healthy = await storedList();
+		await store( [ ...damaged, ...withoutFeed( healthy.filter( ( [ pattern ] ) => pattern.startsWith( 'notice/' ) ) ) ] );
+		await site.view( '/' );
+		assert.deepEqual( await storedList(), healthy );
+
+		// No rule of WordPress itself may pass for one of a plugin.
+		await store( damaged );
+		assert.deepEqual( await site.run( `return Permalink_Guard\\list_to_store( array(), get_option( 'rewrite_rules' ) );` ), [] );
+	} );
+
+	await t.test( 'a rule that it leaves out costs one rebuild, not one every ten minutes', async () => {
+		site.write(
+			'mu-plugins/no-library.php',
+			`<?php add_filter( 'rewrite_rules_array', fn( $rules ) => array_diff( $rules, array( 'index.php?library=1' ) ) );`
+		);
+		// The list as the filter wants it, with one more rule that only other page views register.
+		const wanted = [ ...without( 'library/' ), [ 'elsewhere/?$', 'index.php?elsewhere=1' ] ];
+		await store( wanted );
+		site.events();
+		await site.view( '/' );
+		assert.equal( rebuilds(), 1 );
+		assert.deepEqual( await storedList(), wanted ); // Nothing came back, so the rebuild was not saved.
+
+		for ( let i = 0; i < 3; i++ ) {
+			await letPass( 11 );
+			await site.view( '/' );
+		}
+		assert.equal( rebuilds(), 0 );
+		const { status: color, description } = await health();
+		assert.equal( color, 'good' );
+		assert.match( description, /a rebuild did not bring them back/ );
+
+		await store( damaged );
+		assert.equal( await status( resource ), 200 );
+		assert.equal( await status( library ), 404 );
+	} );
+
+	await t.test( 'rules that it adds on every read do not stop a repair', async () => {
+		// Yoast SEO registers the rules for its sitemaps, takes them out before the list is saved and adds them on every read.
+		site.write(
+			'mu-plugins/on-read.php',
+			`<?php
+			$maps = array();
+			foreach ( range( 1, 9 ) as $i ) {
+				$maps[ "^map-$i$" ] = "index.php?map=$i";
+			}
+			add_action( 'init', fn() => $GLOBALS['wp_rewrite']->extra_rules_top += $maps );
+			add_filter( 'option_rewrite_rules', fn( $list ) => $maps + $list );
+			add_filter( 'sanitize_option_rewrite_rules', fn( $list ) => array_diff_key( $list, $maps ) );`
+		);
+		await store( damaged );
+		assert.equal( await text( resource ), 'page: Example' );
+		site.remove();
+		assert.deepEqual( await storedList(), complete );
+	} );
+
+	await t.test( 'a list that it translates on every read costs one rebuild and stays the same', async () => {
+		site.write(
+			'mu-plugins/translate.php',
+			`<?php
+			$slugs = array( '/es/' => 'recurso/', '/fr/' => 'ressource/' );
+			$slug  = $slugs[ substr( $_SERVER['REQUEST_URI'] ?? '', 0, 4 ) ] ?? 'resource/';
+			add_filter( 'option_rewrite_rules', fn( $list ) => array_combine( str_replace( 'resource/', $slug, array_keys( $list ) ), $list ) );`
+		);
+		await store( complete );
+		await site.run( `delete_option( 'permalink_guard' );` );
+		site.events();
+		for ( const url of [ '/es/', '/fr/', '/es/', '/fr/' ] ) {
+			await site.view( url );
+			await letPass( 11 );
+		}
+		assert.equal( rebuilds(), 1 );
+		assert.deepEqual( await storedList(), complete );
+	} );
+
+	await t.test( 'a list that was built in the same request is not checked', async () => {
+		// WooCommerce, for example, rebuilds the list on a page view and takes some rules out in a filter.
+		site.write(
+			'mu-plugins/rebuild.php',
+			`<?php
+			add_action( 'init', 'flush_rewrite_rules' );
+			add_filter( 'rewrite_rules_array', fn( $rules ) => preg_grep( '/embed=/', $rules, PREG_GREP_INVERT ) );`
+		);
+		site.events();
+		await site.view( '/' );
+		assert.deepEqual( site.events(), [ 'rebuild', 'write' ] );
+		assert.equal( ( await health() ).status, 'good' );
+	} );
+
+	await t.test( 'feeds and endpoints that are not arrays do no harm, as in WordPress itself', async () => {
+		await store( complete );
+		for ( const value of [ 'false', 'null', `''`, `'rss2'` ] ) {
+			site.write(
+				'mu-plugins/not-arrays.php',
+				`<?php add_action( 'init', function () { $GLOBALS['wp_rewrite']->feeds = ${ value }; $GLOBALS['wp_rewrite']->endpoints = null; }, 99 );`
+			);
+			assert.equal( await text( page ), 'page: Sample Page', value );
+		}
+	} );
+} );
+
+test( 'Uninstalling leaves nothing behind', async () => {
+	assert.notEqual( await log(), false );
+	await site.wp( 'plugin', 'uninstall', 'permalink-guard', '--deactivate', '--skip-delete' );
+	assert.equal( await log(), false );
 } );
