@@ -210,6 +210,23 @@ test( 'With the plugin', async ( t ) => {
 		}
 	} );
 
+	await t.test( 'so do rules of the admin area, but a repair cannot bring them back, as Site Health says', async () => {
+		site.write( 'mu-plugins/reports.php', `<?php if ( is_admin() ) { add_action( 'init', fn() => add_rewrite_rule( '^reports/(.+)/?$', 'index.php?page_id=$matches[1]', 'top' ) ); }` );
+		await site.view( '/wp-admin/options-permalink.php', admin ); // Builds the list.
+		await store( ( await storedList() ).filter( ( [ pattern ] ) => ! pattern.includes( 'library' ) ) );
+		await letPass( 11 );
+		assert.equal( await text( library ), 'the library' );
+		assert.equal( await text( '/reports/2/' ), 'page: Sample Page' );
+
+		await store( damaged );
+		await letPass( 11 );
+		assert.equal( await text( library ), 'the library' );
+		assert.equal( await status( '/reports/2/' ), 404 );
+		const data = ( await site.view( '/wp-admin/site-health.php', admin ) ).text.match( /var SiteHealth = (.+);\n/ )[ 1 ];
+		const { description } = JSON.parse( data ).site_status.direct.find( ( result ) => result.test === 'permalink_guard' );
+		assert.ok( description.includes( 'If not, only a visit to Settings &gt; Permalinks does:</p><ul><li><code>^reports/' ) );
+	} );
+
 	await t.test( 'rules that a rebuild leaves out on purpose are not kept', async () => {
 		// WP-CLI loads this folder. So after an accident the rules of this post type are left, with WordPress's own feeds.
 		// The rules for post formats are back as well, which a plugin filters out on this site.
@@ -289,6 +306,8 @@ test( 'With the plugin', async ( t ) => {
 			await site.view( '/' );
 		}
 		assert.equal( rebuilds(), 0 );
+		assert.equal( ( await health() ).status, 'good' );
+		assert.match( ( await health() ).description, /a rebuild did not bring them back/ );
 
 		await store( damaged );
 		assert.equal( await status( resource ), 200 );

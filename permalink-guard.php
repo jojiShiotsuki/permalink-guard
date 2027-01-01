@@ -129,8 +129,8 @@ function list_to_check() {
 /**
  * Returns the list as it is stored.
  *
- * Some plugins change it each time it is read. Yoast SEO adds the rules for its sitemaps, and
- * others translate slugs. The filter here runs before theirs.
+ * Some plugins change it each time it is read, as Yoast SEO does to add the rules for its
+ * sitemaps. The filter here runs before theirs.
  *
  * @return string[]
  */
@@ -212,7 +212,7 @@ function missing_rules( $rules ) {
 	}
 
 	$patterns = "\n/" . implode( "\n/", array_keys( $rules ) ) . "\n";
-	foreach ( $parts as $part ) {
+	foreach ( array_unique( $parts ) as $part ) {
 		if ( false === strpos( $patterns, $part ) ) {
 			$missing[] = trim( $part, "\n/" );
 		}
@@ -282,13 +282,16 @@ function health_test() {
 	$list    = list_to_check();
 	$missing = $list ? missing_rules( $list ) : array();
 	$log     = read_log( stored_list() );
-	$loss    = array_diff( $missing, $log['known'] );
+	$lost    = array_diff( $missing, $log['known'] );
+	$left    = array_intersect( $missing, $log['known'] );
 	$text    = '<p>' . esc_html__( 'WordPress finds a page by looking its address up in a stored list of rules. When a rule is missing, every page behind it answers "not found".', 'permalink-guard' ) . '</p>';
 
-	if ( $loss ) {
-		$text .= rule_list( __( 'These rules are registered but not in the list. The next page view puts them back, at the earliest ten minutes after the last rebuild:', 'permalink-guard' ), $missing );
-	} elseif ( $missing ) {
-		$text .= rule_list( __( 'These rules are registered, but a rebuild did not bring them back. A plugin or the theme leaves them out or changes them, so they are left alone:', 'permalink-guard' ), $missing );
+	if ( $lost ) {
+		$text .= rule_list( __( 'These rules are registered in the admin area, but they are not in the list. If page views register them as well, the next one puts them back, at the earliest ten minutes after the last rebuild. If not, only a visit to Settings > Permalinks does:', 'permalink-guard' ), $lost );
+	}
+
+	if ( $left ) {
+		$text .= rule_list( __( 'These rules are registered, but a rebuild did not bring them back. A plugin or the theme leaves them out or changes them, so they are left alone:', 'permalink-guard' ), $left );
 	}
 
 	if ( $log['repaired'] ) {
@@ -303,8 +306,8 @@ function health_test() {
 	}
 
 	return array(
-		'label'       => $loss ? __( 'Permalink rules are missing', 'permalink-guard' ) : __( 'The permalink rules are in order', 'permalink-guard' ),
-		'status'      => $loss ? 'recommended' : 'good',
+		'label'       => $lost ? __( 'Permalink rules are missing', 'permalink-guard' ) : __( 'The permalink rules are in order', 'permalink-guard' ),
+		'status'      => $lost ? 'recommended' : 'good',
 		'badge'       => array(
 			'label' => __( 'Permalinks', 'permalink-guard' ),
 			'color' => 'blue',

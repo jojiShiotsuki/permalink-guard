@@ -9,6 +9,7 @@ add_action(
 	function () {
 		add_rewrite_rule( '^library/(?<shelf>[a-z]+)\.xml$', 'index.php?library=1', 'top' );
 		add_rewrite_endpoint( 'print', EP_PAGES );
+		add_rewrite_endpoint( 'print', EP_PAGES ); // Twice, as some plugins do it.
 		add_feed( 'podcast', '__return_null' );
 		register_taxonomy(
 			'topic',
