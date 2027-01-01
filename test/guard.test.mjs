@@ -363,9 +363,11 @@ test( 'When a plugin changes the rules or the list', async ( t ) => {
 		await site.view( '/' );
 		assert.deepEqual( await storedList(), healthy );
 
-		// No rule of WordPress itself may pass for one of a plugin.
+		// No rule of WordPress itself may pass for one of a plugin. But one that leads to a fixed page does.
 		await store( damaged );
 		assert.deepEqual( await site.run( `return Permalink_Guard\\list_to_store( array(), get_option( 'rewrite_rules' ) );` ), [] );
+		const sale = { '^sale/?$': 'index.php?pagename=sample-page' };
+		assert.deepEqual( await site.run( `return Permalink_Guard\\list_to_store( array(), json_decode( '${ JSON.stringify( sale ) }', true ) );` ), sale );
 	} );
 
 	await t.test( 'a rule that it leaves out costs one rebuild, not one every ten minutes', async () => {

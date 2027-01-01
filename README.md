@@ -38,7 +38,7 @@ Choose Code > Download ZIP, upload the file in WordPress under Plugins > Add Plu
 - WP-CLI 3.0.2, for which the fix is planned, takes this cause away. Others stay, such as `wp rewrite flush --skip-plugins`.
 - Views that run at the same moment as the repair still answer "not found". A page cache can go on sending such an answer.
 - If page views register different rules, each kind of view brings back its own, at least ten minutes apart.
-- Rules that a plugin registers only in the admin area are not noticed, and a repair does not bring them back.
+- Rules that a plugin registers only in the admin area, or only once on activation, are not noticed, and a repair does not bring them back.
 - Rules that exist only in a filter like `rewrite_rules_array` are not noticed on their own. They come back with the others.
 
 I found no plugin that does exactly this. [Rewrite Rules Inspector](https://wordpress.org/plugins/rewrite-rules-inspector/) marks missing rules in the admin area, with a button to rebuild the list. [Permalink Keeper](https://wordpress.org/plugins/permalink-keeper/) rebuilds the list on a timer, needed or not. WooCommerce [since 10.0](https://github.com/woocommerce/woocommerce/blob/11.4.2/plugins/woocommerce/src/Blocks/Domain/Services/CheckoutLink.php) and bbPress [since 2.6.25](https://github.com/bbpress/bbPress/blob/2.6.26/src/includes/core/functions.php) look for rules of their own on every request and have the whole list rebuilt if one is gone, so a site with one of them repairs itself.

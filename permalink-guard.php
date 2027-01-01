@@ -157,21 +157,23 @@ function stored_list() {
  * the first rule that matches.
  *
  * Three kinds of rules are no reason to keep the stored list. WordPress's own, because a filter can
- * leave them out on purpose. They ask only for the query variables below. Rules for feeds, because
- * their patterns change with every feed that comes back. And broken ones, which have a tag like
- * %topic% in the query because the plugin that registers it was not loaded.
+ * leave them out on purpose. They ask only for the query variables below, and take the values of
+ * the first group from the address. Rules for feeds, because their patterns change with every feed
+ * that comes back. And broken ones, which have a tag like %topic% in the query because the plugin
+ * that registers it was not loaded.
  *
  * @param string[] $rebuilt The rebuilt list.
  * @param string[] $stored  The stored list.
  * @return string[]
  */
 function list_to_store( $rebuilt, $stored ) {
-	$own = 'activate|attachment|author_name|category_name|cpage|day|embed|error|favicon|hour|minute|monthnum|name|p|page'
-		. '|paged|pagename|post_format|random|register|rest_route|robots|s|second|signup|sitemap[a-z-]*|tag|tb|year';
+	$own = '(?:attachment|author_name|category_name|cpage|day|hour|minute|monthnum|name|p|page|paged|pagename|post_format'
+		. '|s|second|tag|year)=\$matches'
+		. '|(?:activate|embed|error|favicon|random|register|rest_route|robots|signup|sitemap[a-z-]*|tb)=';
 
 	$others = array_diff_key( $stored, $rebuilt );
 	$others = preg_grep( '/[?&]feed=|%\$matches/', $others, PREG_GREP_INVERT );
-	$others = preg_grep( "/[?&](?!&|(?:$own)=)/", $others ); // Some queries of WordPress begin with "?&".
+	$others = preg_grep( "/[?&](?!&|$own)/", $others ); // Some queries of WordPress begin with "?&".
 
 	if ( ! $others ) {
 		return $rebuilt;
