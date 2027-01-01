@@ -72,6 +72,8 @@ export async function startSite() {
 		php.writeFile( `${ content }/plugins/permalink-guard/${ file }`, await readFile( join( repository, file ) ) );
 	}
 
+	const added = new Set();
+
 	return {
 		// Opens an address like a browser.
 		async view( url, cookie = '' ) {
@@ -110,8 +112,20 @@ export async function startSite() {
 			return events;
 		},
 
-		write: ( file, text ) => php.writeFile( `${ content }/${ file }`, text ),
-		remove: ( file ) => php.unlink( `${ content }/${ file }` ),
+		// Adds a file to wp-content.
+		write( file, text ) {
+			php.writeFile( `${ content }/${ file }`, text );
+			added.add( file );
+		},
+
+		// Takes one of the added files out again, or all of them.
+		remove( file ) {
+			for ( const name of file ? [ file ] : added ) {
+				php.unlink( `${ content }/${ name }` );
+				added.delete( name );
+			}
+		},
+
 		stop: () => handler[ Symbol.asyncDispose ](),
 	};
 }

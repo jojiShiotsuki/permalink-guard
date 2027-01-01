@@ -89,6 +89,7 @@ test( `Without the plugin (WordPress ${ versions.wordpress }, WP-CLI ${ versions
 } );
 
 test( 'With the plugin', async ( t ) => {
+	t.afterEach( () => site.remove() );
 	await site.run( `update_option( 'active_plugins', array( 'library.php', 'permalink-guard/permalink-guard.php' ) );` );
 	await site.run( `return true;` ); // Fails here if the plugin does not load.
 
@@ -180,7 +181,6 @@ test( 'With the plugin', async ( t ) => {
 		await store( damaged );
 		assert.equal( await status( resource ), 200 );
 		assert.equal( await status( library ), 404 );
-		site.remove( 'mu-plugins/no-library.php' );
 	} );
 
 	await t.test( 'a rebuild that crashes is not repeated on every page view', async () => {
@@ -189,7 +189,6 @@ test( 'With the plugin', async ( t ) => {
 		await letPass( 11 );
 		assert.equal( await status( page ), 500 );
 		assert.equal( await status( page ), 200 );
-		site.remove( 'mu-plugins/crash.php' );
 	} );
 
 	await t.test( 'there is no rebuild if its time cannot be saved', async () => {
@@ -215,7 +214,6 @@ test( 'With the plugin', async ( t ) => {
 		await site.view( '/' );
 		assert.deepEqual( site.events(), [ 'rebuild', 'write' ] );
 		assert.equal( ( await health() ).status, 'good' );
-		site.remove( 'mu-plugins/rebuild.php' );
 	} );
 
 	await t.test( 'an empty list and plain permalinks are left to WordPress', async () => {
