@@ -80,7 +80,8 @@ function repair() {
 		return;
 	}
 
-	$log = read_log( stored_list() );
+	$stored = stored_list();
+	$log    = read_log( $stored );
 
 	if ( ! array_diff( $missing, $log['known'] ) || time() - $log['tried'] < PAUSE ) {
 		return;
@@ -92,13 +93,13 @@ function repair() {
 		return;
 	}
 
-	// A list in which as many rules are missing as before is not saved. It may lack rules that other page views need.
-	$keep_better = static function ( $rebuilt, $old ) use ( $registered, $missing ) {
-		return count( missing_rules( $registered, $rebuilt ) ) < count( $missing ) ? $rebuilt : $old;
+	// A rebuild that brings nothing back is not saved.
+	$save = static function ( $rebuilt, $old ) use ( $registered, $missing, $stored ) {
+		return count( missing_rules( $registered, $rebuilt ) ) < count( $missing ) ? list_to_store( $rebuilt, $stored ) : $old;
 	};
-	add_filter( 'pre_update_option_rewrite_rules', $keep_better, 10, 2 );
+	add_filter( 'pre_update_option_rewrite_rules', $save, 10, 2 );
 	flush_rewrite_rules( false );
-	remove_filter( 'pre_update_option_rewrite_rules', $keep_better );
+	remove_filter( 'pre_update_option_rewrite_rules', $save );
 
 	$restored = array_diff( $missing, missing_rules( $registered, get_option( 'rewrite_rules' ) ) );
 
@@ -153,6 +154,33 @@ function stored_list() {
 }
 
 /**
+ * Returns the list to store after a rebuild.
+ *
+ * The rebuilt list holds only what this page view has registered. Others can register something
+ * else, because a plugin uses slugs in the visitor's language, or is loaded only for some
+ * addresses or in the admin area. If the stored list has such rules, it stays as it is, and the
+ * new rules go in front of it, as the last ones in a list match almost every address.
+ *
+ * Two kinds of rules are no reason for that. WordPress's own, because a filter can leave them out
+ * on purpose. They ask only for the query variables below. And rules for feeds, because their
+ * patterns change with every feed that comes back.
+ *
+ * @param string[] $rebuilt The rebuilt list.
+ * @param string[] $stored  The stored list.
+ * @return string[]
+ */
+function list_to_store( $rebuilt, $stored ) {
+	$own = 'activate|attachment|author_name|category_name|cpage|day|embed|error|favicon|hour|minute|monthnum|name|p|page'
+		. '|paged|pagename|post_format|random|register|rest_route|robots|s|second|signup|sitemap[a-z-]*|tag|tb|year';
+
+	$others = array_diff_key( $stored, $rebuilt );
+	$others = preg_grep( '/[?&]feed=/', $others, PREG_GREP_INVERT );
+	$others = preg_grep( "/[?&](?!&|(?:$own)=)/", $others ); // Some queries of WordPress begin with "?&".
+
+	return $others ? array_diff_key( $rebuilt, $stored ) + $stored : $rebuilt;
+}
+
+/**
  * Lists what is registered in this request, as pieces of text to find in the stored patterns.
  *
  * The complete check would be to build the whole list again and compare. That runs the rewrite
@@ -184,8 +212,10 @@ function registered_rules() {
 		$rules[] = "/{$endpoint[1]}(/(.*))?/?$\n";
 	}
 
-	// From add_feed(): the end of a pattern as well, with all feeds in one group.
-	$rules[] = '(' . implode( '|', $wp_rewrite->feeds ) . ")/?$\n";
+	// From add_feed(): the names in the group of feeds. More may follow there, from other page views.
+	if ( $wp_rewrite->feeds ) {
+		$rules[] = implode( '|', $wp_rewrite->feeds );
+	}
 
 	return $rules;
 }
