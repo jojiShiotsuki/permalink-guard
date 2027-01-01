@@ -7,3 +7,6 @@
 /package.json       export-ignore
 /package-lock.json  export-ignore
 /test               export-ignore
+
+# The language bar on GitHub counts the plugin, not its tests.
+test/** -linguist-detectable
