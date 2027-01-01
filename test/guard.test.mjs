@@ -182,6 +182,15 @@ test( 'With the plugin', async ( t ) => {
 		}
 	} );
 
+	await t.test( 'a page view that loads fewer plugins finds nothing missing', async () => {
+		site.write( 'mu-plugins/fewer.php', `<?php add_filter( 'option_active_plugins', fn( $plugins ) => array_diff( $plugins, array( 'library.php' ) ) );` );
+		await store( complete );
+		await letPass( 11 );
+		site.events();
+		assert.equal( await text( page ), 'page: Sample Page' );
+		assert.deepEqual( site.events(), [] );
+	} );
+
 	await t.test( 'rules that only other page views register stay in the list', async () => {
 		// Under /es/ the post type has a Spanish slug, and the plugin Library is not loaded.
 		site.write(
