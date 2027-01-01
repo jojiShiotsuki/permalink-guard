@@ -73,8 +73,7 @@ function repair() {
 		return;
 	}
 
-	$registered = registered_rules();
-	$missing    = missing_rules( $registered, $list );
+	$missing = missing_rules( registered_rules(), $list );
 
 	if ( ! $missing ) {
 		return;
@@ -94,14 +93,14 @@ function repair() {
 	}
 
 	// A rebuild that brings nothing back is not saved.
-	$save = static function ( $rebuilt, $old ) use ( $registered, $missing, $stored ) {
-		return count( missing_rules( $registered, $rebuilt ) ) < count( $missing ) ? list_to_store( $rebuilt, $stored ) : $old;
+	$save = static function ( $rebuilt, $old ) use ( $missing, $stored ) {
+		return missing_rules( $missing, $rebuilt ) === $missing ? $old : list_to_store( $rebuilt, $stored );
 	};
 	add_filter( 'pre_update_option_rewrite_rules', $save, 10, 2 );
 	flush_rewrite_rules( false );
 	remove_filter( 'pre_update_option_rewrite_rules', $save );
 
-	$restored = array_diff( $missing, missing_rules( $registered, get_option( 'rewrite_rules' ) ) );
+	$restored = array_diff( $missing, missing_rules( $missing, get_option( 'rewrite_rules' ) ) );
 
 	if ( $restored ) {
 		$log['repaired'] = $log['tried'];

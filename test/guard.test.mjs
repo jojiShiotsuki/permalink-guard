@@ -231,6 +231,45 @@ test( 'With the plugin', async ( t ) => {
 		assert.deepEqual( await site.run( `return Permalink_Guard\\list_to_store( array(), get_option( 'rewrite_rules' ) );` ), [] );
 	} );
 
+	await t.test( 'rules that a plugin adds on every read do not stop a repair', async () => {
+		// Yoast SEO registers the rules for its sitemaps, takes them out of the list before it is saved and adds them on every read.
+		site.write(
+			'mu-plugins/on-read.php',
+			`<?php
+			$maps = array();
+			foreach ( range( 1, 9 ) as $i ) {
+				$maps[ "^map-$i$" ] = "index.php?map=$i";
+			}
+			add_action( 'init', fn() => $GLOBALS['wp_rewrite']->extra_rules_top += $maps );
+			add_filter( 'option_rewrite_rules', fn( $list ) => $list ? $maps + $list : $list );
+			add_filter( 'sanitize_option_rewrite_rules', fn( $list ) => array_diff_key( $list, $maps ) );`
+		);
+		await store( damaged );
+		await letPass( 11 );
+		assert.equal( await text( resource ), 'page: Example' );
+		site.remove();
+		assert.deepEqual( await storedList(), complete );
+	} );
+
+	await t.test( 'a list that a plugin translates on every read costs one rebuild and stays the same', async () => {
+		site.write(
+			'mu-plugins/translate.php',
+			`<?php
+			$slugs = array( '/es/' => 'recurso/', '/fr/' => 'ressource/' );
+			$slug  = $slugs[ substr( $_SERVER['REQUEST_URI'] ?? '', 0, 4 ) ] ?? 'resource/';
+			add_filter( 'option_rewrite_rules', fn( $list ) => array_combine( str_replace( 'resource/', $slug, array_keys( $list ) ), $list ) );`
+		);
+		await store( complete );
+		await site.run( `delete_option( 'permalink_guard' );` );
+		site.events();
+		for ( const url of [ '/es/', '/fr/', '/es/', '/fr/' ] ) {
+			await site.view( url );
+			await letPass( 11 );
+		}
+		assert.equal( rebuilds(), 1 );
+		assert.deepEqual( await storedList(), complete );
+	} );
+
 	await t.test( 'a rule that a filter leaves out costs one rebuild, not one every ten minutes', async () => {
 		site.write(
 			'mu-plugins/no-library.php',
