@@ -68,7 +68,10 @@ export async function startSite() {
 
 	php.writeFile( '/tmp/wp-cli.phar', wpCli );
 	await copy( php, join( import.meta.dirname, 'wp-content' ), content );
-	php.writeFile( `${ content }/plugins/permalink-guard.php`, await readFile( join( repository, 'permalink-guard.php' ) ) );
+	php.mkdirTree( `${ content }/plugins/permalink-guard` );
+	for ( const file of [ 'permalink-guard.php', 'uninstall.php' ] ) {
+		php.writeFile( `${ content }/plugins/permalink-guard/${ file }`, await readFile( join( repository, file ) ) );
+	}
 
 	return {
 		// Opens an address like a browser.

@@ -89,7 +89,7 @@ test( `Without the plugin (WordPress ${ versions.wordpress }, WP-CLI ${ versions
 } );
 
 test( 'With the plugin', async ( t ) => {
-	await site.run( `update_option( 'active_plugins', array( 'library.php', 'permalink-guard.php' ) );` );
+	await site.run( `update_option( 'active_plugins', array( 'library.php', 'permalink-guard/permalink-guard.php' ) );` );
 	await site.run( `return true;` ); // Fails here if the plugin does not load.
 
 	await t.test( 'the first view of a dead page works, and the list is complete again', async () => {
@@ -274,5 +274,10 @@ test( 'With the plugin', async ( t ) => {
 		` );
 		t.diagnostic( `the check takes ${ check } ms, building the whole list ${ rebuild } ms` );
 		assert.ok( check < rebuild );
+	} );
+
+	await t.test( 'uninstalling leaves nothing behind', async () => {
+		await site.wp( 'plugin', 'uninstall', 'permalink-guard', '--deactivate', '--skip-delete' );
+		assert.equal( await log(), false );
 	} );
 } );
