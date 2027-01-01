@@ -308,10 +308,11 @@ test( 'When page views do not register the same rules', async ( t ) => {
 			}`
 		);
 		const spanish = '/es/recurso/example/';
-		await store( complete );
+		const before = [ ...complete, [ 'elsewhere/?$', 'index.php?elsewhere=1' ] ]; // One at the end, where add_rewrite_rule() puts it.
+		await store( before );
 		assert.equal( await text( spanish ), 'page: Example' );
-		const patterns = complete.map( ( [ pattern ] ) => pattern );
-		assert.deepEqual( ( await storedList() ).filter( ( [ pattern ] ) => patterns.includes( pattern ) ), complete );
+		const patterns = before.map( ( [ pattern ] ) => pattern );
+		assert.deepEqual( ( await storedList() ).filter( ( [ pattern ] ) => patterns.includes( pattern ) ), before );
 		assert.match( await text( '/topic/garden/feed/' ), /<title>Hello world!</ ); // No new rule stands in the way of an old one.
 
 		for ( const time of [ 'first', 'second' ] ) {
