@@ -15,8 +15,19 @@ let complete; // The stored list of the healthy site.
 let damaged; // The same list after WP-CLI was there.
 
 const storedList = async () => Object.entries( await site.run( `return get_option( 'rewrite_rules' );` ) );
+const store = ( list ) => {
+	const data = Buffer.from( JSON.stringify( Object.fromEntries( list ) ) ).toString( 'base64' );
+	return site.run( `update_option( 'rewrite_rules', json_decode( base64_decode( '${ data }' ), true ) );` );
+};
+const without = ( text ) => complete.filter( ( [ pattern ] ) => ! pattern.includes( text ) );
+
+const log = () => site.run( `return get_option( 'permalink_guard' );` );
+const letPass = ( minutes ) => // Moves the last rebuild into the past.
+	site.run( `$log = get_option( 'permalink_guard' ); $log['tried'] -= ${ minutes * 60 }; update_option( 'permalink_guard', $log, false );` );
+
 const status = async ( url, cookie ) => ( await site.view( url, cookie ) ).status;
 const text = async ( url ) => ( await site.view( url ) ).text;
+const rebuilds = () => site.events().filter( ( event ) => event === 'rebuild' ).length;
 
 before( async () => {
 	site = await startSite();
@@ -72,5 +83,171 @@ test( `Without the plugin (WordPress ${ versions.wordpress }, WP-CLI ${ versions
 		}
 		assert.equal( await status( '/wp-admin/', admin ), 200 );
 		assert.deepEqual( await storedList(), damaged );
+	} );
+} );
+
+test( 'With the plugin', async ( t ) => {
+	await site.run( `update_option( 'active_plugins', array( 'library.php', 'permalink-guard.php' ) );` );
+	await site.run( `return true;` ); // Fails here if the plugin does not load.
+
+	await t.test( 'the first view of a dead page works, and the list is complete again', async () => {
+		assert.equal( await text( resource ), 'page: Example' );
+		assert.deepEqual( await storedList(), complete );
+	} );
+
+	await t.test( 'so does the first view of a dead plugin address', async () => {
+		await store( damaged );
+		await letPass( 11 );
+		assert.equal( await text( library ), 'the library' );
+		assert.deepEqual( await storedList(), complete );
+	} );
+
+	await t.test( 'a healthy site costs no query and no write', async () => {
+		site.events();
+		for ( const url of [ '/', resource, library, page, '/nothing/', '/feed/', '/wp-json/', '/wp-login.php', '/wp-cron.php' ] ) {
+			await site.view( url );
+		}
+		assert.deepEqual( site.events(), [] );
+	} );
+
+	await t.test( 'there is at most one rebuild in ten minutes', async () => {
+		await store( damaged );
+		await letPass( 9 );
+		site.events();
+		assert.equal( await status( resource ), 404 );
+		assert.equal( rebuilds(), 0 );
+
+		await letPass( 2 );
+		assert.equal( await status( resource ), 200 );
+		assert.equal( rebuilds(), 1 );
+	} );
+
+	await t.test( 'WP-CLI, AJAX, the admin area, recovery mode and theme previews leave the list alone', async () => {
+		await store( damaged );
+		await letPass( 11 );
+		site.events();
+
+		await site.wp( 'eval', 'wp();' ); // Looks an address up, like a page view.
+		assert.deepEqual( site.events(), [] );
+		for ( const [ url, cookie ] of [
+			[ '/wp-admin/admin-ajax.php?action=heartbeat' ],
+			[ '/?as=ajax' ],
+			[ '/?as=installing' ],
+			[ '/?as=recovery-mode' ],
+			[ '/?wp_theme_preview=plain' ],
+			[ `/?customize_changeset_uuid=${ crypto.randomUUID() }`, admin ],
+			[ '/wp-admin/edit.php', admin ],
+		] ) {
+			assert.equal( await status( url, cookie ), 200, url );
+			assert.deepEqual( site.events(), [], url );
+		}
+
+		await site.view( '/' );
+		assert.equal( rebuilds(), 1 );
+	} );
+
+	await t.test( 'each kind of rule is noticed when it alone is gone', async () => {
+		for ( const part of [ 'library/', 'resource/', 'topic/', 'print(', 'podcast' ] ) {
+			await store( without( part ) );
+			await letPass( 11 );
+			await site.view( '/' );
+			assert.deepEqual( await storedList(), complete, part );
+		}
+	} );
+
+	await t.test( 'a rule that a filter leaves out costs one rebuild, not one every ten minutes', async () => {
+		site.write(
+			'mu-plugins/no-library.php',
+			`<?php add_filter( 'rewrite_rules_array', function ( $rules ) { return array_diff( $rules, array( 'index.php?library=1' ) ); } );`
+		);
+		// The list as the filter wants it, with one more rule that only other page views register.
+		const wanted = [ ...without( 'library/' ), [ 'elsewhere/?$', 'index.php?elsewhere=1' ] ];
+		await store( wanted );
+		await letPass( 11 );
+		site.events();
+		await site.view( '/' );
+		assert.equal( rebuilds(), 1 );
+		assert.deepEqual( await storedList(), wanted ); // Nothing came back, so the rebuild was not saved.
+
+		for ( let i = 0; i < 3; i++ ) {
+			await letPass( 11 );
+			await site.view( '/' );
+		}
+		assert.equal( rebuilds(), 0 );
+
+		await store( damaged );
+		assert.equal( await status( resource ), 200 );
+		assert.equal( await status( library ), 404 );
+		site.remove( 'mu-plugins/no-library.php' );
+	} );
+
+	await t.test( 'a rebuild that crashes is not repeated on every page view', async () => {
+		site.write( 'mu-plugins/crash.php', `<?php add_action( 'generate_rewrite_rules', function () { throw new Exception( 'crash' ); } );` );
+		await store( damaged );
+		await letPass( 11 );
+		assert.equal( await status( page ), 500 );
+		assert.equal( await status( page ), 200 );
+		site.remove( 'mu-plugins/crash.php' );
+	} );
+
+	await t.test( 'there is no rebuild if its time cannot be saved', async () => {
+		site.write( 'mu-plugins/read-only.php', `<?php add_filter( 'pre_update_option_permalink_guard', fn( $new, $old ) => $old, 10, 2 );` );
+		await site.run( `delete_option( 'permalink_guard' );` );
+		site.events();
+		await site.view( page );
+		assert.equal( rebuilds(), 0 );
+		site.remove( 'mu-plugins/read-only.php' );
+		await site.view( page );
+		assert.deepEqual( await storedList(), complete );
+	} );
+
+	await t.test( 'a list that was built in the same request is not checked', async () => {
+		// WooCommerce, for example, rebuilds the list on a page view and takes some rules out in a filter.
+		site.write(
+			'mu-plugins/rebuild.php',
+			`<?php
+			add_action( 'init', 'flush_rewrite_rules' );
+			add_filter( 'rewrite_rules_array', fn( $rules ) => preg_grep( '/embed=/', $rules, PREG_GREP_INVERT ) );`
+		);
+		site.events();
+		await site.view( '/' );
+		assert.deepEqual( site.events(), [ 'rebuild', 'write' ] );
+		site.remove( 'mu-plugins/rebuild.php' );
+	} );
+
+	await t.test( 'an empty list and plain permalinks are left to WordPress', async () => {
+		const lastRebuild = await log();
+		await store( [] );
+		assert.equal( await status( resource ), 200 );
+		assert.deepEqual( await storedList(), complete );
+		assert.deepEqual( await log(), lastRebuild );
+
+		await site.run( `update_option( 'permalink_structure', '' );` );
+		await store( damaged );
+		await letPass( 11 );
+		site.events();
+		await site.view( '/?resource=example' );
+		assert.deepEqual( site.events(), [] );
+		await site.run( `update_option( 'permalink_structure', '/%postname%/' );` );
+	} );
+
+	await t.test( 'the check is cheap', async () => {
+		const [ check, rebuild ] = await site.run( `
+			$median = static function ( $work ) {
+				for ( $i = 0; $i < 301; $i++ ) {
+					$start = hrtime( true );
+					$work();
+					$times[] = hrtime( true ) - $start;
+				}
+				sort( $times );
+				return round( $times[150] / 1e6, 2 );
+			};
+			return array(
+				$median( fn() => Permalink_Guard\\missing_rules( Permalink_Guard\\registered_rules(), get_option( 'rewrite_rules' ) ) ),
+				$median( fn() => ( clone $GLOBALS['wp_rewrite'] )->rewrite_rules() ),
+			);
+		` );
+		t.diagnostic( `the check takes ${ check } ms, building the whole list ${ rebuild } ms` );
+		assert.ok( check < rebuild );
 	} );
 } );

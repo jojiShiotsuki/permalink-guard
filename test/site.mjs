@@ -68,6 +68,7 @@ export async function startSite() {
 
 	php.writeFile( '/tmp/wp-cli.phar', wpCli );
 	await copy( php, join( import.meta.dirname, 'wp-content' ), content );
+	php.writeFile( `${ content }/plugins/permalink-guard.php`, await readFile( join( repository, 'permalink-guard.php' ) ) );
 
 	return {
 		// Opens an address like a browser.
@@ -99,6 +100,16 @@ export async function startSite() {
 			}
 		},
 
+		// Returns what the spy has written down since the last call.
+		events() {
+			const file = '/tmp/spy.txt';
+			const events = php.fileExists( file ) ? php.readFileAsText( file ).split( '\n' ).filter( Boolean ) : [];
+			php.writeFile( file, '' );
+			return events;
+		},
+
+		write: ( file, text ) => php.writeFile( `${ content }/${ file }`, text ),
+		remove: ( file ) => php.unlink( `${ content }/${ file }` ),
 		stop: () => handler[ Symbol.asyncDispose ](),
 	};
 }
