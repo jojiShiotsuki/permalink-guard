@@ -200,9 +200,9 @@ function list_to_store( $rebuilt, $stored ) {
  * Returns what is registered in this request but not in a list of rules.
  *
  * The complete check would be to build the whole list again and compare. That runs the rewrite
- * filters of every plugin on every page view, and took 0.3 to 10 ms on seven test sites with 97
- * to 564 rules (PHP 8.4). What plugins have registered is in memory anyway. To look it up in
- * the stored list took 0.02 to 0.3 ms on the same sites.
+ * filters of every plugin on every page view, and took 0.3 to 3.5 ms on eleven test sites with 97
+ * to 450 rules (PHP 8.4). What plugins have registered is in memory anyway. To look it up in the
+ * stored list took 0.02 to 0.3 ms on the same sites.
  *
  * @param string[] $rules A list of rules, with the patterns as keys.
  * @return string[] The missing patterns, or the part of them that is known without a rebuild.
