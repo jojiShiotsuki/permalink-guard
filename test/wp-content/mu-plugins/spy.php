@@ -1,7 +1,7 @@
 <?php
 /**
- * Writes down every rebuild of the list, every write to it, and every query for the log of
- * Permalink Guard.
+ * Writes down every rebuild of the list, every hard flush, every write to the list, and every
+ * query for the log of Permalink Guard.
  */
 
 function spy( $event ) {
@@ -12,6 +12,14 @@ add_action(
 	'generate_rewrite_rules',
 	function () {
 		spy( 'rebuild' );
+	}
+);
+
+add_filter(
+	'flush_rewrite_rules_hard',
+	function ( $hard ) {
+		spy( 'hard flush' );
+		return $hard;
 	}
 );
 

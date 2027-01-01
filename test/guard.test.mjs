@@ -25,7 +25,7 @@ const withoutFeed = ( list ) => list.map( ( [ pattern, query ] ) => [ pattern.re
 
 // Moves the last rebuild into the past.
 const later = ( minutes ) =>
-	`$log = get_option( 'permalink_guard' ); $log['tried'] -= ${ minutes * 60 }; update_option( 'permalink_guard', $log, false );`;
+	`$log = get_option( 'permalink_guard' ); $log['tried'] -= ${ minutes * 60 }; update_option( 'permalink_guard', $log );`;
 const letPass = ( minutes ) => site.run( later( minutes ) );
 
 // Stores a list, by default so late that the next page view may rebuild it.
@@ -121,6 +121,7 @@ test( 'With the plugin', async ( t ) => {
 			await site.view( url );
 		}
 		assert.deepEqual( site.events(), [] );
+		assert.equal( await site.run( `return isset( wp_load_alloptions()['permalink_guard'] );` ), false ); // Nor is the log loaded.
 	} );
 
 	await t.test( 'there is at most one rebuild in ten minutes', async () => {
@@ -154,7 +155,7 @@ test( 'With the plugin', async ( t ) => {
 		}
 
 		await site.view( '/' );
-		assert.equal( rebuilds(), 1 );
+		assert.deepEqual( site.events().filter( ( event ) => event !== 'log' ), [ 'rebuild', 'write' ] ); // And no hard flush.
 	} );
 
 	await t.test( 'each kind of rule is noticed when it alone is gone', async () => {
@@ -246,11 +247,13 @@ test( 'With the plugin', async ( t ) => {
 		await site.run( `delete_option( 'permalink_guard' );` );
 
 		const ill = await health();
+		assert.equal( ill.status, 'recommended' );
 		assert.equal( ill.label, 'Permalink rules are missing' );
 		assert.ok( ill.description.includes( rules ) );
 
 		await site.view( '/' );
 		const well = await health();
+		assert.equal( well.status, 'good' );
 		assert.equal( well.label, 'The permalink rules are in order' );
 		assert.match( well.description, /The list was last repaired on .* These rules had been missing:/ );
 		assert.ok( well.description.includes( rules ) );
@@ -362,6 +365,9 @@ test( 'When a plugin changes the rules or the list', async ( t ) => {
 		await store( [ ...damaged, ...withoutFeed( healthy.filter( ( [ pattern ] ) => pattern.startsWith( 'notice/' ) ) ) ] );
 		await site.view( '/' );
 		assert.deepEqual( await storedList(), healthy );
+		site.events();
+		await site.view( '/' );
+		assert.deepEqual( site.events(), [] ); // Nor does anything seem to be missing.
 
 		// No rule of WordPress itself may pass for one of a plugin. But one that leads to a fixed page does.
 		await store( damaged );
@@ -375,8 +381,8 @@ test( 'When a plugin changes the rules or the list', async ( t ) => {
 			'mu-plugins/no-library.php',
 			`<?php add_filter( 'rewrite_rules_array', fn( $rules ) => array_diff( $rules, array( 'index.php?library=1' ) ) );`
 		);
-		// The list as the filter wants it, with one more rule that only other page views register.
-		const wanted = [ ...without( 'library/' ), [ 'elsewhere/?$', 'index.php?elsewhere=1' ] ];
+		// The list as the filter wants it, and a rule of another page view that looks like one of WordPress itself.
+		const wanted = [ ...without( 'library/' ), [ 'n/([0-9]+)/?$', 'index.php?p=$matches[1]' ] ];
 		await store( wanted );
 		site.events();
 		await site.view( '/' );
@@ -416,13 +422,13 @@ test( 'When a plugin changes the rules or the list', async ( t ) => {
 		assert.deepEqual( await storedList(), complete );
 	} );
 
-	await t.test( 'a list that it translates on every read costs one rebuild and stays the same', async () => {
+	await t.test( 'a list that it translates on every read costs one rebuild per rule and stays the same', async () => {
 		site.write(
 			'mu-plugins/translate.php',
 			`<?php
-			$slugs = array( '/es/' => 'recurso/', '/fr/' => 'ressource/' );
-			$slug  = $slugs[ substr( $_SERVER['REQUEST_URI'] ?? '', 0, 4 ) ] ?? 'resource/';
-			add_filter( 'option_rewrite_rules', fn( $list ) => array_combine( str_replace( 'resource/', $slug, array_keys( $list ) ), $list ) );`
+			$slugs = array( '/es/' => array( 'resource/', 'recurso/' ), '/fr/' => array( 'topic/', 'sujet/' ) );
+			$slug  = $slugs[ substr( $_SERVER['REQUEST_URI'] ?? '', 0, 4 ) ] ?? array( '', '' );
+			add_filter( 'option_rewrite_rules', fn( $list ) => array_combine( str_replace( $slug[0], $slug[1], array_keys( $list ) ), $list ) );`
 		);
 		await store( complete );
 		await site.run( `delete_option( 'permalink_guard' );` );
@@ -431,7 +437,7 @@ test( 'When a plugin changes the rules or the list', async ( t ) => {
 			await site.view( url );
 			await letPass( 11 );
 		}
-		assert.equal( rebuilds(), 1 );
+		assert.equal( rebuilds(), 2 );
 		assert.deepEqual( await storedList(), complete );
 	} );
 
