@@ -37,7 +37,7 @@ Choose Code > Download ZIP, upload the file in WordPress under Plugins > Add Plu
 
 - WP-CLI 3.0.2, for which the fix is planned, takes this cause away. Others stay, such as `wp rewrite flush --skip-plugins`.
 - Views that run at the same moment as the repair still answer "not found". A page cache can go on sending such an answer.
-- If page views register different rules, each kind of view brings back its own, at least ten minutes apart.
+- If page views register different rules, each kind of view adds its own, at least ten minutes apart. So does a theme that a preview plugin shows to one visitor.
 - Rules that a plugin registers only in the admin area, or only once on activation, are not noticed, and a repair does not bring them back.
 - Rules that exist only in a filter like `rewrite_rules_array` are not noticed on their own. They come back with the others.
 
