@@ -119,12 +119,10 @@ export async function startSite() {
 			added.add( file );
 		},
 
-		// Takes one of the added files out again, or all of them.
-		remove( file ) {
-			for ( const name of file ? [ file ] : added ) {
-				php.unlink( `${ content }/${ name }` );
-				added.delete( name );
-			}
+		// Takes the added files out again.
+		remove() {
+			added.forEach( ( file ) => php.unlink( `${ content }/${ file }` ) );
+			added.clear();
 		},
 
 		stop: () => handler[ Symbol.asyncDispose ](),
