@@ -7,10 +7,10 @@
 	"license": "GPL-2.0-or-later",
 	"type": "module",
 	"engines": {
-		"node": ">=24"
+		"node": ">=24.18"
 	},
 	"scripts": {
-		"test": "node --test --experimental-wasm-jspi test/guard.test.mjs test/network.test.mjs"
+		"test": "node --test test/guard.test.mjs test/network.test.mjs"
 	},
 	"devDependencies": {
 		"@php-wasm/node": "3.1.73",

@@ -24,7 +24,7 @@ Choose Code > Download ZIP, upload the file in WordPress under Plugins > Add Plu
 
 ## Test
 
-`npm install`, then `npm test`. This needs Node 24 and about a minute, the first time more because of the downloads. WordPress runs in memory with [WordPress Playground](https://github.com/WordPress/wordpress-playground). Its own update routine and the real WP-CLI 3.0.1 do the damage. Without the plugin the addresses stay dead. With it the first view works.
+`npm install`, then `npm test`. This needs Node 24.18 or newer and about a minute, the first time more because of the downloads. WordPress runs in memory with [WordPress Playground](https://github.com/WordPress/wordpress-playground). Its own update routine and the real WP-CLI 3.0.1 do the damage. Without the plugin the addresses stay dead. With it the first view works.
 
 ## Limits and alternatives
 

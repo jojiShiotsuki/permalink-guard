@@ -1,6 +1,5 @@
 // Runs WordPress in memory, with WordPress Playground: no web server, no database server and
-// nothing to clean up. WP-CLI is the released phar. Playground has a faster build, and the flag
-// --experimental-wasm-jspi in package.json lets Node run it.
+// nothing to clean up. WP-CLI is the released phar.
 
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
