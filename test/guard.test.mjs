@@ -346,10 +346,10 @@ test( 'With the plugin', async ( t ) => {
 
 	await t.test( 'Site Health tells what is missing and what was repaired', async () => {
 		const rules = [
-			'/^library/(?&lt;shelf&gt;[a-z]+)\\.xml$',
-			'/topic/([^/]+)',
-			'/resource/([^/]+)',
-			'/print(/(.*))?/?$',
+			'^library/(?&lt;shelf&gt;[a-z]+)\\.xml$',
+			'topic/([^/]+)',
+			'resource/([^/]+)',
+			'print(/(.*))?/?$',
 			'feed|rdf|rss|rss2|atom|podcast',
 		].map( ( rule ) => `<li><code>${ rule }</code></li>` ).join( '' );
 		await store( damaged );
@@ -366,25 +366,32 @@ test( 'With the plugin', async ( t ) => {
 		assert.ok( well.description.includes( rules ) );
 	} );
 
-	await t.test( 'the check is cheap', async () => {
-		const [ check, rebuild ] = await site.run( `
-			$median = static function ( $work ) {
-				for ( $i = 0; $i < 301; $i++ ) {
-					$start = hrtime( true );
-					$work();
-					$times[] = hrtime( true ) - $start;
+	for ( const more of [ 0, 2000 ] ) {
+		await t.test( `the check is cheap, with ${ more } more rules`, async () => {
+			const [ rules, check, rebuild ] = await site.run( `
+				for ( $i = 0; $i < ${ more }; $i++ ) {
+					add_rewrite_rule( "^region-$i/([^/]+)/?$", "index.php?region=$i", 'top' );
 				}
-				sort( $times );
-				return round( $times[150] / 1e6, 2 );
-			};
-			return array(
-				$median( fn() => Permalink_Guard\\missing_rules( Permalink_Guard\\registered_rules(), get_option( 'rewrite_rules' ) ) ),
-				$median( fn() => ( clone $GLOBALS['wp_rewrite'] )->rewrite_rules() ),
-			);
-		` );
-		t.diagnostic( `the check takes ${ check } ms, building the whole list ${ rebuild } ms` );
-		assert.ok( check < rebuild );
-	} );
+				$list   = ( clone $GLOBALS['wp_rewrite'] )->rewrite_rules();
+				$median = static function ( $work ) {
+					for ( $i = 0; $i < 101; $i++ ) {
+						$start = hrtime( true );
+						$work();
+						$times[] = hrtime( true ) - $start;
+					}
+					sort( $times );
+					return round( $times[50] / 1e6, 2 );
+				};
+				return array(
+					count( $list ),
+					$median( fn() => Permalink_Guard\\missing_rules( $list ) ),
+					$median( fn() => ( clone $GLOBALS['wp_rewrite'] )->rewrite_rules() ),
+				);
+			` );
+			t.diagnostic( `${ rules } rules: the check takes ${ check } ms, building the whole list ${ rebuild } ms` );
+			assert.ok( check < rebuild );
+		} );
+	}
 
 	await t.test( 'uninstalling leaves nothing behind', async () => {
 		await site.wp( 'plugin', 'uninstall', 'permalink-guard', '--deactivate', '--skip-delete' );

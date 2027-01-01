@@ -67,13 +67,8 @@ function is_full_page_view() {
  * post type only with the language in front, and no rebuild brings the plain ones back.
  */
 function repair() {
-	$list = list_to_check();
-
-	if ( ! $list ) {
-		return;
-	}
-
-	$missing = missing_rules( registered_rules(), $list );
+	$list    = list_to_check();
+	$missing = $list ? missing_rules( $list ) : array();
 
 	if ( ! $missing ) {
 		return;
@@ -94,13 +89,13 @@ function repair() {
 
 	// A rebuild that brings nothing back is not saved.
 	$save = static function ( $rebuilt, $old ) use ( $missing, $stored ) {
-		return missing_rules( $missing, $rebuilt ) === $missing ? $old : list_to_store( $rebuilt, $stored );
+		return array_diff( $missing, missing_rules( $rebuilt ) ) ? list_to_store( $rebuilt, $stored ) : $old;
 	};
 	add_filter( 'pre_update_option_rewrite_rules', $save, 10, 2 );
 	flush_rewrite_rules( false );
 	remove_filter( 'pre_update_option_rewrite_rules', $save );
 
-	$restored = array_diff( $missing, missing_rules( $missing, get_option( 'rewrite_rules' ) ) );
+	$restored = array_diff( $missing, missing_rules( get_option( 'rewrite_rules' ) ) );
 
 	if ( $restored ) {
 		$log['repaired'] = $log['tried'];
@@ -180,61 +175,50 @@ function list_to_store( $rebuilt, $stored ) {
 }
 
 /**
- * Lists what is registered in this request, as pieces of text to find in the stored patterns.
+ * Returns what is registered in this request but not in a list of rules.
  *
  * The complete check would be to build the whole list again and compare. That runs the rewrite
  * filters of every plugin on every page view, and took 0.3 to 10 ms on seven test sites with 97
  * to 564 rules (PHP 8.4). What plugins have registered is in memory anyway. To look it up in
  * the stored list took 0.02 to 0.3 ms on the same sites.
  *
- * @return string[]
+ * @param string[] $rules A list of rules, with the patterns as keys.
+ * @return string[] The missing patterns, or the part of them that is known without a rebuild.
  */
-function registered_rules() {
+function missing_rules( $rules ) {
 	global $wp_rewrite;
 
-	$rules = array();
+	$rules = (array) $rules;
+	$parts = array();
 
-	// From add_rewrite_rule(), and the archives of post types: a whole pattern.
-	foreach ( array_keys( $wp_rewrite->extra_rules_top + $wp_rewrite->extra_rules ) as $pattern ) {
-		$rules[] = "\n/$pattern\n";
-	}
+	// From add_rewrite_rule(), and the archives of post types: whole patterns.
+	$missing = array_keys( array_diff_key( $wp_rewrite->extra_rules_top + $wp_rewrite->extra_rules, $rules ) );
 
 	// From register_post_type(), register_taxonomy() and add_permastruct(): the start of a pattern.
 	$permastructs = array_diff_key( $wp_rewrite->extra_permastructs, get_taxonomies( array( '_builtin' => true ) ) );
 	foreach ( $permastructs as $permastruct ) {
 		$pattern = str_replace( $wp_rewrite->rewritecode, $wp_rewrite->rewritereplace, $permastruct['struct'] ?? '' );
-		$rules[] = "\n/" . ltrim( $pattern, '/' );
+		$parts[] = "\n/" . ltrim( $pattern, '/' );
 	}
 
 	// From add_rewrite_endpoint(): the end of a pattern.
 	foreach ( $wp_rewrite->endpoints as $endpoint ) {
-		$rules[] = "/{$endpoint[1]}(/(.*))?/?$\n";
+		$parts[] = "/{$endpoint[1]}(/(.*))?/?$\n";
 	}
 
 	// From add_feed(): the names in the group of feeds. More may follow there, from other page views.
 	if ( $wp_rewrite->feeds ) {
-		$rules[] = implode( '|', $wp_rewrite->feeds );
+		$parts[] = implode( '|', $wp_rewrite->feeds );
 	}
 
-	return $rules;
-}
-
-/**
- * Returns the registered rules that are not in the stored list.
- *
- * @param string[] $registered Result of registered_rules().
- * @param string[] $stored     The stored list, with the patterns as keys.
- * @return string[]
- */
-function missing_rules( $registered, $stored ) {
-	$patterns = "\n/" . implode( "\n/", array_keys( (array) $stored ) ) . "\n";
-
-	return array_filter(
-		$registered,
-		static function ( $rule ) use ( $patterns ) {
-			return false === strpos( $patterns, $rule );
+	$patterns = "\n/" . implode( "\n/", array_keys( $rules ) ) . "\n";
+	foreach ( $parts as $part ) {
+		if ( false === strpos( $patterns, $part ) ) {
+			$missing[] = trim( $part, "\n/" );
 		}
-	);
+	}
+
+	return $missing;
 }
 
 /**
@@ -296,7 +280,7 @@ function add_health_test( $tests ) {
  */
 function health_test() {
 	$list    = list_to_check();
-	$missing = $list ? missing_rules( registered_rules(), $list ) : array();
+	$missing = $list ? missing_rules( $list ) : array();
 	$log     = read_log( stored_list() );
 	$loss    = array_diff( $missing, $log['known'] );
 	$text    = '<p>' . esc_html__( 'WordPress finds a page by looking its address up in a stored list of rules. When a rule is missing, every page behind it answers "not found".', 'permalink-guard' ) . '</p>';
@@ -335,13 +319,13 @@ function health_test() {
  * Formats a sentence with a list of rules below it.
  *
  * @param string   $sentence Plain text.
- * @param string[] $rules    Rules in the form of registered_rules().
+ * @param string[] $rules    Result of missing_rules().
  * @return string HTML.
  */
 function rule_list( $sentence, $rules ) {
 	$items = '';
 	foreach ( $rules as $rule ) {
-		$items .= '<li><code>' . esc_html( trim( $rule ) ) . '</code></li>';
+		$items .= '<li><code>' . esc_html( $rule ) . '</code></li>';
 	}
 
 	return '<p>' . esc_html( $sentence ) . '</p><ul>' . $items . '</ul>';
