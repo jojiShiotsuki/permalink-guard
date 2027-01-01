@@ -60,25 +60,29 @@ function is_full_page_view() {
 }
 
 /**
- * Rebuilds the stored list if rules got lost, at most once in ten minutes.
+ * Rebuilds the stored list if rules are missing, at most once in ten minutes.
+ *
+ * Each missing rule gets one rebuild, and another one only after somebody else has changed the
+ * list. Otherwise there could be no end: Polylang, for example, can store the archive rules of a
+ * post type only with the language in front, and no rebuild brings the plain ones back.
  */
 function repair() {
-	$stored = list_to_check();
+	$list = list_to_check();
 
-	if ( ! $stored ) {
+	if ( ! $list ) {
 		return;
 	}
 
 	$registered = registered_rules();
-	$missing    = missing_rules( $registered, $stored );
+	$missing    = missing_rules( $registered, $list );
 
 	if ( ! $missing ) {
 		return;
 	}
 
-	$log = read_log();
+	$log = read_log( stored_list() );
 
-	if ( ! is_loss( $missing, $stored, $log ) || time() - $log['tried'] < PAUSE ) {
+	if ( ! array_diff( $missing, $log['known'] ) || time() - $log['tried'] < PAUSE ) {
 		return;
 	}
 
@@ -96,21 +100,20 @@ function repair() {
 	flush_rewrite_rules( false );
 	remove_filter( 'pre_update_option_rewrite_rules', $keep_better );
 
-	$stored   = get_option( 'rewrite_rules' );
-	$restored = array_diff( $missing, missing_rules( $registered, $stored ) );
+	$restored = array_diff( $missing, missing_rules( $registered, get_option( 'rewrite_rules' ) ) );
 
 	if ( $restored ) {
 		$log['repaired'] = $log['tried'];
 		$log['restored'] = array_values( $restored );
 	}
 	$log['known']       = array_values( array_unique( array_merge( $log['known'], $missing ) ) );
-	$log['fingerprint'] = fingerprint( $stored );
+	$log['fingerprint'] = fingerprint( stored_list() );
 
 	update_option( OPTION, $log, false );
 }
 
 /**
- * Returns the stored list, or an empty array if there is nothing to check.
+ * Returns the list as WordPress reads it, or an empty array if there is nothing to check.
  *
  * Plain permalinks need no list, and WordPress fills an empty one by itself. A list that was
  * built in this request is as complete as it can be. Building it also adds the rules of post
@@ -119,30 +122,34 @@ function repair() {
  * @return string[]
  */
 function list_to_check() {
-	$stored = get_option( 'rewrite_rules' );
+	$list = get_option( 'rewrite_rules' );
 
-	if ( ! $stored || ! $GLOBALS['wp_rewrite']->using_permalinks() || did_action( 'generate_rewrite_rules' ) ) {
+	if ( ! $list || ! $GLOBALS['wp_rewrite']->using_permalinks() || did_action( 'generate_rewrite_rules' ) ) {
 		return array();
 	}
 
-	return $stored;
+	return $list;
 }
 
 /**
- * Tells whether missing rules got lost, or are left out because a filter wants it so.
+ * Returns the list as it is stored.
  *
- * Polylang, for example, can store the archive rules of a post type only with the language in
- * front. No rebuild brings the plain ones back, and trying would never end. So a missing rule
- * counts only if it was never missing before, or if somebody else has changed the list since
- * the last rebuild.
+ * Some plugins change it each time it is read. Yoast SEO adds the rules for its sitemaps, and
+ * others translate slugs. The filter here runs before theirs.
  *
- * @param string[] $missing Result of missing_rules().
- * @param string[] $stored  The stored list.
- * @param array    $log     Result of read_log().
- * @return bool
+ * @return string[]
  */
-function is_loss( $missing, $stored, $log ) {
-	return array_diff( $missing, $log['known'] ) || ( $missing && fingerprint( $stored ) !== $log['fingerprint'] );
+function stored_list() {
+	$stored = array();
+	$keep   = static function ( $value ) use ( &$stored ) {
+		$stored = $value;
+		return $value;
+	};
+	add_filter( 'option_rewrite_rules', $keep, PHP_INT_MIN );
+	get_option( 'rewrite_rules' );
+	remove_filter( 'option_rewrite_rules', $keep, PHP_INT_MIN );
+
+	return (array) $stored;
 }
 
 /**
@@ -204,29 +211,36 @@ function missing_rules( $registered, $stored ) {
 /**
  * Returns a short text that changes when the stored list changes.
  *
- * @param string[] $stored The stored list, with the queries as values.
+ * @param string[] $stored The stored list.
  * @return string
  */
 function fingerprint( $stored ) {
-	return md5( implode( "\n", (array) $stored ) );
+	return md5( maybe_serialize( $stored ) );
 }
 
 /**
  * Reads what the last rebuild did.
  *
+ * @param string[] $stored The stored list.
  * @return array
  */
-function read_log() {
-	return wp_parse_args(
+function read_log( $stored ) {
+	$log = wp_parse_args(
 		get_option( OPTION, array() ),
 		array(
 			'tried'       => 0,       // Time of the last rebuild.
 			'repaired'    => 0,       // Time of the last rebuild that brought rules back.
 			'restored'    => array(), // The rules it brought back.
-			'known'       => array(), // All rules that were missing before a rebuild.
+			'known'       => array(), // The rules that have had their rebuild.
 			'fingerprint' => '',      // Fingerprint of the list after the last rebuild.
 		)
 	);
+
+	if ( fingerprint( $stored ) !== $log['fingerprint'] ) {
+		$log['known'] = array(); // Somebody else has changed the list since then.
+	}
+
+	return $log;
 }
 
 /**
@@ -252,10 +266,10 @@ function add_health_test( $tests ) {
  * @return array
  */
 function health_test() {
-	$stored  = list_to_check();
-	$log     = read_log();
-	$missing = $stored ? missing_rules( registered_rules(), $stored ) : array();
-	$loss    = is_loss( $missing, $stored, $log );
+	$list    = list_to_check();
+	$missing = $list ? missing_rules( registered_rules(), $list ) : array();
+	$log     = read_log( stored_list() );
+	$loss    = array_diff( $missing, $log['known'] );
 	$text    = '<p>' . esc_html__( 'WordPress finds a page by looking its address up in a stored list of rules. When a rule is missing, every page behind it answers "not found".', 'permalink-guard' ) . '</p>';
 
 	if ( $loss ) {

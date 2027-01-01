@@ -20,6 +20,7 @@ const store = ( list ) => {
 	return site.run( `update_option( 'rewrite_rules', json_decode( base64_decode( '${ data }' ), true ) );` );
 };
 const without = ( text ) => complete.filter( ( [ pattern ] ) => ! pattern.includes( text ) );
+const withoutFeed = ( list ) => list.map( ( [ pattern, query ] ) => [ pattern.replace( '|podcast)', ')' ), query ] );
 
 const log = () => site.run( `return get_option( 'permalink_guard' );` );
 const letPass = ( minutes ) => // Moves the last rebuild into the past.
@@ -150,11 +151,34 @@ test( 'With the plugin', async ( t ) => {
 	} );
 
 	await t.test( 'each kind of rule is noticed when it alone is gone', async () => {
-		for ( const part of [ 'library/', 'resource/', 'topic/', 'print(', 'podcast' ] ) {
-			await store( without( part ) );
+		for ( const list of [ ...[ 'library/', 'resource/', 'topic/', 'print(' ].map( without ), withoutFeed( complete ) ] ) {
+			assert.notDeepEqual( list, complete );
+			await store( list );
 			await letPass( 11 );
 			await site.view( '/' );
-			assert.deepEqual( await storedList(), complete, part );
+			assert.deepEqual( await storedList(), complete );
+		}
+	} );
+
+	await t.test( 'the same loss is repaired every time', async () => {
+		// The smallest loss. One plugin adds a feed and nothing else, so WP-CLI takes out no rule, only this name in some patterns.
+		site.write( 'plugins/podcast.php', `<?php add_action( 'init', function () { add_feed( 'podcast', function () { exit( 'the podcast' ); } ); } );` );
+		site.write(
+			'mu-plugins/only-podcast.php',
+			`<?php
+			add_filter( 'option_active_plugins', fn() => array( 'podcast.php', 'permalink-guard/permalink-guard.php' ) );
+			add_action( 'init', function () { unregister_post_type( 'resource' ); }, 11 );`
+		);
+		await site.run( `flush_rewrite_rules( false );` );
+		const healthy = await storedList();
+
+		for ( const accident of [ 'first', 'second' ] ) {
+			await site.run( `update_option( 'db_upgraded', true );` );
+			await site.wp( 'plugin', 'list', '--skip-plugins', '--skip-themes' );
+			assert.deepEqual( await storedList(), withoutFeed( healthy ) );
+			await letPass( 24 * 60 );
+			assert.equal( await text( '/feed/podcast/' ), 'the podcast', `${ accident } accident` );
+			assert.deepEqual( await storedList(), healthy );
 		}
 	} );
 
